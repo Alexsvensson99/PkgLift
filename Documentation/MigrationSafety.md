@@ -99,6 +99,19 @@ atomicity against concurrent external changes.
 
 When no recovery marker is present, `pkglift migrate --apply` validates the entire saved AUTO contract before the first write. It regenerates the current migration evidence in memory and refuses when the saved AUTO entry no longer exactly matches the current Podfile, lockfile, registry mapping, configuration, actions, target attribution, target language profile, or supported mapping languages. It separately compares every safely comparable external `sourceProvenance` snapshot plus its version, declaration origins, and target attribution with current analysis. Added, removed, or changed evidence refuses mutation. Redacted, malformed, incomplete, conflicting, credential-bearing, or otherwise lossy provenance cannot prove equality and also refuses an unrelated `AUTO` apply. It also refuses stale project paths, missing Podfile declarations, missing or conflicting versions, and missing or ambiguous targets. Every AUTO entry must carry non-empty literal declaration provenance, explicit exact target attribution, and complete consumer-language evidence that agree with the typed actions; it must not contain external source provenance.
 
+On unreleased source builds, `pkglift migrate --check-edits` runs the saved
+plan and recovery checks, prepares the Podfile removals in memory, and checks
+the Xcode package requirements and exact product-to-target links after encoding
+and decoding the proposed PBX graph. It does not write Podfile, project, plan, or
+recovery state. It does not check Git cleanliness or whether project files are
+writable, resolve dependencies, run CocoaPods or build. Apply still repeats its
+own validation. A same-named unrelated entry in the target's Frameworks phase
+does not count as a SwiftPM product link; if it would otherwise be mistaken for
+the requested product, both the deeper check and apply refuse the edit. The structural check in
+`pkglift verify` likewise requires the intended product declaration and exactly
+one matching Frameworks entry pointing to it. A declaration on its own does
+not prove a dependency is linked.
+
 Older schema-1 plans remain decodable, but legacy target arrays are treated only as partial context. An AUTO entry without current provenance or consumer-language evidence is refused and must be regenerated before migration. After upgrading, regenerate existing executable plans with the current PkgLift version because preflight binds a plan to the version that created it.
 
 Podfile editing uses the same parser and declaration-line evidence as analysis, including supported parenthesized calls, tab separators, and repeated declarations. Target blocks, similarly named pods, remaining CocoaPods dependencies, comments, Ruby data sections, and untouched line endings are preserved. Before committing, migration reparses the actual written Podfile and refuses completion if a migrated declaration remains or dynamic Ruby prevents verification; that failure follows normal rollback. Structural verification also uses the parser and fails closed when removal cannot be established. PkgLift does not run the Podfile as Ruby.
@@ -109,6 +122,9 @@ Registry-backed SwiftPM package references and product links are de-duplicated. 
 
 - Git repository, clean: migration may proceed.
 - Git repository, dirty: `--apply` refuses by default; `--allow-dirty` is an explicit override.
+- Git status display settings cannot hide untracked files or dirty submodules
+  from the apply check. Explicit Git ignore rules still apply. The status check
+  does not take optional index locks or refresh the index on disk.
 - Not a Git repository: migration is allowed. Git is recommended, not mandatory.
 - Unexpected `git status` failure: migration refuses because safety could not be established.
 

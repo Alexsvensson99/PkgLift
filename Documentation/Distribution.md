@@ -143,7 +143,7 @@ artifacts to a public GitHub Release receives `contents: write` permission.
   attempt remain fixed. API errors, ambiguous new runs, changed identity and
   selected-run failures stop validation rather than trigger another dispatch.
   History discovery is bounded to 1,000 runs and fails if that bound is reached.
-  Artifact contents and checksums are still checked downstream, and both
+  Artifact contents and checksums are still checked downstream, and all
   protected approval environments remain in force. Concurrent manual dispatches
   are not an atomic transaction with this lookup; multiple visible new matches
   are refused. An uncertain dispatch response is never automatically retried.
@@ -154,11 +154,13 @@ artifacts to a public GitHub Release receives `contents: write` permission.
   and exercises
   a complete supported migration through apply and build, a partial migration
   that retains CocoaPods dependencies through apply and build, and a
-  conservative refusal that must leave the fixture unchanged. A dependent
-  Apple Silicon macOS 14 job downloads that exact private artifact, records the
-  observed host patch/build and CPU, and repeats the bounded runtime and
-  structural-apply checks without compiling a consumer. The workflow must succeed in full before the
-  manifest workflow can publish. Manual runs never create a GitHub Release,
+  conservative refusal that must leave the fixture unchanged. An operator runs
+  the [Sonoma runtime check](SonomaRuntime.md) offline on Apple Silicon using
+  the same signed artifact. The dependent hosted job verifies the protected
+  review, reconstructs the exact guest summary and checks both hashes. The
+  manifest workflow also requires live evidence for the same run attempt.
+  The workflow must succeed in full before the manifest workflow can publish.
+  Manual runs never create a GitHub Release,
   and runs from other refs are skipped.
 - Direct tag pushes never start a distribution or publication workflow. The
   reviewed release-manifest workflow is the only path that creates a public tag

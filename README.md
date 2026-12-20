@@ -30,9 +30,20 @@ bash Scripts/run-five-minute-fixture.sh
 
 The script runs registry validation, analysis, plan generation, and `migrate` in dry-run mode. It verifies the reviewed plan stays unchanged, tracked and staged content stay clean, and that plan is the only untracked file. It then removes the disposable copy after a successful run. It never runs `--apply`, CocoaPods, `xcodebuild`, a simulator, or code from your project. Pass `--keep` to inspect the copy afterward or `--pkglift /absolute/path/to/pkglift` to use a locally built executable.
 
+To test the unreleased edit check as well, add `--check-edits` to the script and
+point `--pkglift` at a current source build.
+
 This is a source-checkout demonstration, not a compatibility result for your app. Continue with the [First Pilot guide](Documentation/FirstPilot.md) when you are ready to test a recoverable copy of your own project.
 
 ## What PkgLift Does
+
+On an unreleased source build, run `pkglift plan --preview` for a read-only
+first look at which dependencies could move and which need review. The preview
+does not create or replace `.pkglift/plan.json`. After saving and reviewing a
+plan with `pkglift plan`, run `pkglift migrate --check-edits` on the same
+source build to test the proposed Podfile and Xcode edits in memory. It reports
+the package requirements and target links checked. It does not resolve
+dependencies or build. Both flags are unavailable in the signed 1.0.1 release.
 
 PkgLift automates the evidence-backed parts of moving a native iOS or macOS Xcode project from CocoaPods to Swift Package Manager (SwiftPM), while preserving uncertain dependencies under CocoaPods for human review.
 
@@ -66,7 +77,7 @@ After review, only the `AUTO` entry may be added as a Swift package. The unknown
 
 ## Why PkgLift Exists
 
-CocoaPods has [announced a plan for trunk to stop accepting new Podspecs on December 2, 2026](https://blog.cocoapods.org/CocoaPods-Specs-Repo/). The plan explicitly keeps existing trunk and CDN builds available, and does not mean CocoaPods itself or private spec repositories stop working. PkgLift provides a reviewable path for native Xcode projects that want to move supported dependencies to SwiftPM without pretending every pod or project shape can be converted automatically.
+CocoaPods [set December 2, 2026 as the permanent cutoff for new submissions to public Trunk](https://blog.cocoapods.org/CocoaPods-Specs-Repo/). Existing public versions are intended to remain installable; the cutoff is not a shutdown of CocoaPods or of private spec repositories. If you need a newer SDK version, check how the vendor distributes it and start by assessing your direct dependencies. PkgLift provides a reviewable path to moving the supported subset to SwiftPM without interrupting the rest.
 
 ## 1.0.1 — Project-format safety and dependency maintenance
 

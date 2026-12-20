@@ -276,22 +276,22 @@ final class MigrateInterruptionTests: XCTestCase {
             to: fixture.project.appendingPathComponent("project.pbxproj")
         )
 
-        var command = try MigrateCommand.parse([
-            "--path", fixture.root.path,
-            "--project", fixture.project.path,
-            "--apply",
-            "--allow-dirty",
-        ])
-
-        do {
-            try await command.run()
-            XCTFail("Expected the incomplete migration marker to be refused")
-        } catch {
-            XCTAssertTrue(
-                error.localizedDescription.localizedCaseInsensitiveContains("incomplete"),
-                "Expected incomplete-migration refusal, got: \(error)"
-            )
+        for flags in [["--apply", "--allow-dirty"], ["--check-edits"]] {
+            var command = try MigrateCommand.parse([
+                "--path", fixture.root.path,
+                "--project", fixture.project.path,
+            ] + flags)
+            do {
+                try await command.run()
+                XCTFail("Expected the incomplete migration marker to be refused for \(flags)")
+            } catch {
+                XCTAssertTrue(
+                    error.localizedDescription.localizedCaseInsensitiveContains("incomplete"),
+                    "Expected incomplete-migration refusal, got: \(error)"
+                )
+            }
         }
+        XCTAssertEqual(try Data(contentsOf: marker), Data("not a valid marker".utf8))
     }
 
     func testDryRunDoesNotCreateRecoveryState() async throws {

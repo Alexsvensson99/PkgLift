@@ -168,6 +168,8 @@ def main():
     parser.add_argument('--case', choices=CASES, required=True)
     parser.add_argument('--output', type=Path, required=True, help='New, task-owned output directory')
     parser.add_argument('--pkglift', type=Path, required=True)
+    parser.add_argument('--check-edits', action='store_true',
+                        help='Also check in-memory edits with an unreleased source build')
     parser.add_argument('--jobs', type=int, choices=range(1, 5), default=2)
     args = parser.parse_args()
     case = CASES[args.case]
@@ -245,6 +247,14 @@ def main():
         before = shared.tree_state(migration)
         run('dry-run', [binary, 'migrate', *common])
         require(before == shared.tree_state(migration), 'Dry run mutated consumer')
+        if args.check_edits:
+            edit_check = run('check-edits', [binary, 'migrate', *common, '--check-edits']).read_text()
+            require('Static edit check passed.' in edit_check, 'Static edit check did not report success')
+            require(f"{case['migrate']} → {case['target']} ({case['migrate']})" in edit_check,
+                    'Static edit check did not report the expected package-to-target link')
+            require(f"{case['retain']} [BLOCKED]" in edit_check, 'Static edit check missed retained dependency')
+            require(before == shared.tree_state(migration), 'Static edit check mutated consumer')
+            summary['staticEditCheckUnchanged'] = True
         run('apply', [binary, 'migrate', *common, '--apply'])
         shared.verify_migrated_podfile(podfile, (migration / 'Podfile').read_bytes(), case['migrate'], VERSIONS[case['migrate']])
         run('refresh-pods', ['pod', 'install', '--clean-install'], migration)

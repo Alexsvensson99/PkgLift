@@ -2,7 +2,11 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -18,6 +22,28 @@ SPEC.loader.exec_module(runtime)
 
 
 class RuntimeEnvironmentTests(unittest.TestCase):
+    def test_release_tar_passes_runtime_validation_with_macos_metadata(self):
+        # Exercise the actual release tar invocation without building, signing or publishing.
+        script = (ROOT / "Scripts/package-release.sh").read_text(encoding="utf-8")
+        command, = (part for part in script.split("\n\n") if 'tar -czf "$output_directory/$archive_name"' in part)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            staging = root / "staging"
+            bundle = staging / runtime.BUNDLE_NAME
+            bundle.mkdir(parents=True)
+            binary = staging / "pkglift"
+            binary.write_bytes(b"fixture")
+            (bundle / "mapping.yml").write_bytes(b"mapping")
+            if sys.platform == "darwin":
+                subprocess.run(["/usr/bin/xattr", "-w", "com.pkglift.fixture", "test", binary], check=True)
+            env = dict(os.environ, output_directory=str(root), staging_directory=str(staging),
+                       archive_name="candidate.tar.gz", bundle_name=runtime.BUNDLE_NAME)
+            env.pop("COPYFILE_DISABLE", None)
+            subprocess.run(["bash", "-eu", "-c", command], cwd=root, env=env, check=True)
+            with tarfile.open(root / env["archive_name"], "r:gz") as archive:
+                files = {m.name for m in runtime.validate_archive(archive) if m.isfile()}
+            self.assertEqual({"pkglift", runtime.BUNDLE_NAME + "/mapping.yml"}, files)
+
     @mock.patch.object(runtime.platform, "machine", return_value="arm64")
     @mock.patch.object(runtime.platform, "mac_ver", return_value=("14.8", ("", "", ""), ""))
     @mock.patch.object(runtime.platform, "system", return_value="Darwin")

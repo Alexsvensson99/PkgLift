@@ -113,6 +113,77 @@ final class StructuralVerifierTests: XCTestCase {
         XCTAssertTrue(result.failedChecks.contains { $0.name.contains("product_Alamofire_Widget") })
     }
 
+    func testProductDeclarationWithoutFrameworkLinkFailsVerification() throws {
+        let fixture = try makeLinkedFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let project = try XcodeProj(pathString: fixture.project.path)
+        let target = try XCTUnwrap(project.pbxproj.nativeTargets.first)
+        let phase = try XCTUnwrap(try target.frameworksBuildPhase())
+        XCTAssertEqual(target.packageProductDependencies?.map(\.productName), ["Alamofire"])
+        phase.files = []
+        try project.writePBXProj(path: Path(fixture.project.path), override: true, outputSettings: PBXOutputSettings())
+
+        let check = try productCheck(at: fixture.project)
+        XCTAssertFalse(check.passed)
+        XCTAssertTrue(check.detail?.contains("Frameworks build file") == true)
+    }
+
+    func testDuplicateFrameworkLinkFailsVerification() throws {
+        let fixture = try makeLinkedFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let project = try XcodeProj(pathString: fixture.project.path)
+        let target = try XCTUnwrap(project.pbxproj.nativeTargets.first)
+        let dependency = try XCTUnwrap(target.packageProductDependencies?.first)
+        let phase = try XCTUnwrap(try target.frameworksBuildPhase())
+        let duplicate = PBXBuildFile(product: dependency)
+        project.pbxproj.add(object: duplicate)
+        phase.files = (phase.files ?? []) + [duplicate]
+        try project.writePBXProj(path: Path(fixture.project.path), override: true, outputSettings: PBXOutputSettings())
+
+        let check = try productCheck(at: fixture.project)
+        XCTAssertFalse(check.passed)
+        XCTAssertTrue(check.detail?.contains("exactly one Frameworks build file") == true)
+    }
+
+    func testFrameworkLinkToUndeclaredDuplicateProductReferenceFailsVerification() throws {
+        let fixture = try makeLinkedFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let project = try XcodeProj(pathString: fixture.project.path)
+        let target = try XCTUnwrap(project.pbxproj.nativeTargets.first)
+        let dependency = try XCTUnwrap(target.packageProductDependencies?.first)
+        let reference = try XCTUnwrap(dependency.package)
+        let phase = try XCTUnwrap(try target.frameworksBuildPhase())
+        let duplicate = XCSwiftPackageProductDependency(productName: "Alamofire", package: reference)
+        let file = PBXBuildFile(product: duplicate)
+        project.pbxproj.add(object: duplicate)
+        project.pbxproj.add(object: file)
+        phase.files = [file]
+        try project.writePBXProj(path: Path(fixture.project.path), override: true, outputSettings: PBXOutputSettings())
+
+        let check = try productCheck(at: fixture.project)
+        XCTAssertFalse(check.passed)
+        XCTAssertTrue(check.detail?.contains("linked to the declared SwiftPM product") == true)
+    }
+
+    private func makeLinkedFixture() throws -> (root: URL, project: URL) {
+        let fixture = try makeProjectFixture()
+        let editor = XcodeProjectEditor()
+        let repository = "https://github.com/Alamofire/Alamofire"
+        try editor.addSwiftPMPackage(repositoryURL: repository, requirement: .exact("5.0.0"), to: fixture.project.path)
+        try editor.linkSwiftPMProduct(productName: "Alamofire", toTarget: "App", repositoryURL: repository, in: fixture.project.path)
+        return fixture
+    }
+
+    private func productCheck(at path: URL) throws -> VerificationCheck {
+        let result = StructuralVerifier().verify(
+            projectPath: path.path,
+            expectedProducts: [
+                .init(repositoryURL: "https://github.com/Alamofire/Alamofire.git", productName: "Alamofire", targetName: "App"),
+            ]
+        )
+        return try XCTUnwrap(result.checks.first { $0.name == "product_Alamofire_App" })
+    }
+
     private func makeProjectFixture() throws -> (root: URL, project: URL) {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("PkgLiftVerification-\(UUID().uuidString)")

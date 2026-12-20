@@ -87,6 +87,90 @@ final class CommandContextMigrationTests: XCTestCase {
         try await verify.run()
     }
 
+    func testEditCheckKeepsFilesAndPlanUnchanged() async throws {
+        let fixture = try makeFixture(
+            podfile: "target 'App' do\n  pod 'Alamofire'\n  pod 'UnmappedPod'\nend\n",
+            lockfile: "PODS:\n  - Alamofire (5.0.0)\n  - UnmappedPod (1.0.0)\nDEPENDENCIES:\n  - Alamofire\n  - UnmappedPod\n",
+            targetNames: ["App"]
+        )
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let args = ["--path", fixture.root.path, "--project", fixture.project.path]
+        var plan = try PlanCommand.parse(args)
+        try await plan.run()
+
+        let state = fixture.root.appendingPathComponent(".pkglift")
+        let files = [
+            fixture.root.appendingPathComponent("Podfile"),
+            fixture.root.appendingPathComponent("Podfile.lock"),
+            fixture.project.appendingPathComponent("project.pbxproj"),
+            state.appendingPathComponent("plan.json"),
+        ]
+        let before = try files.map { try Data(contentsOf: $0) }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let saved = try decoder.decode(MigrationPlan.self, from: try Data(contentsOf: files[3]))
+        XCTAssertEqual(saved.autoEntries.map(\.podName), ["Alamofire"])
+        XCTAssertEqual(saved.unknownEntries.map(\.podName), ["UnmappedPod"])
+
+        var command = try MigrateCommand.parse(args + ["--check-edits"])
+        try await command.run()
+
+        XCTAssertEqual(try files.map { try Data(contentsOf: $0) }, before)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: state.path), ["plan.json"])
+    }
+
+    func testEditCheckRejectsStalePlansWithoutWriting() async throws {
+        let fixture = try makeFixture(
+            podfile: "target 'App' do\n  pod 'Alamofire'\nend\n",
+            lockfile: "PODS:\n  - Alamofire (5.0.0)\nDEPENDENCIES:\n  - Alamofire\n",
+            targetNames: ["App"]
+        )
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let args = ["--path", fixture.root.path, "--project", fixture.project.path]
+        var plan = try PlanCommand.parse(args)
+        try await plan.run()
+
+        let state = fixture.root.appendingPathComponent(".pkglift")
+        let saved = state.appendingPathComponent("plan.json")
+        let planBefore = try Data(contentsOf: saved)
+        let lockfile = fixture.root.appendingPathComponent("Podfile.lock")
+        let latest = Data("PODS:\n  - Alamofire (5.1.0)\nDEPENDENCIES:\n  - Alamofire\n".utf8)
+        try latest.write(to: lockfile)
+        var command = try MigrateCommand.parse(args + ["--check-edits"])
+        do {
+            try await command.run()
+            XCTFail("Expected stale plan refusal")
+        } catch {
+            XCTAssertEqual(error as? MigrationPlanPreflightError, .staleAutoEntry(dependency: "Alamofire"))
+        }
+        XCTAssertEqual(try Data(contentsOf: saved), planBefore)
+        XCTAssertEqual(try Data(contentsOf: lockfile), latest)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: state.path), ["plan.json"])
+    }
+
+    func testEditCheckRejectsDifferentProjectWithIdenticalTargetNames() async throws {
+        let fixture = try makeFixture(
+            podfile: "target 'App' do\n  pod 'Alamofire'\nend\n",
+            lockfile: "PODS:\n  - Alamofire (5.0.0)\nDEPENDENCIES:\n  - Alamofire\n",
+            targetNames: ["App"]
+        )
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        var plan = try PlanCommand.parse(["--path", fixture.root.path, "--project", fixture.project.path])
+        try await plan.run()
+
+        let other = fixture.root.appendingPathComponent("Other.xcodeproj")
+        try FileManager.default.copyItem(at: fixture.project, to: other)
+        var command = try MigrateCommand.parse(["--path", fixture.root.path, "--project", other.path, "--check-edits"])
+        do {
+            try await command.run()
+            XCTFail("Expected a project-selection refusal")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Regenerate the plan for this project"), "\(error)")
+        }
+        let state = fixture.root.appendingPathComponent(".pkglift")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: state.path), ["plan.json"])
+    }
+
     func testPortablePlanOutputRetainsFullExecutableSavedPlan() async throws {
         let fixture = try makeFixture(
             podfile: "target 'App' do\n  pod 'Alamofire'\nend\n",

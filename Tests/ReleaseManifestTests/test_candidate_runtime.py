@@ -102,6 +102,20 @@ class CandidateRuntimeTests(unittest.TestCase):
         self.assertTrue(any("--apply" in command for command in self.calls))
         self.assertFalse(any("--allow-dirty" in command for command in self.calls))
 
+    def test_ad_hoc_signature_stops_before_first_cli_command(self):
+        def reject(command, cwd):
+            if command[0] == "/usr/bin/codesign" and any(s.startswith("-R=") for s in command):
+                self.assertIn("anchor apple generic", command[-2])
+                self.assertIn("1.2.840.113635.100.6.2.6]", command[-2])
+                self.assertIn("1.2.840.113635.100.6.1.13]", command[-2])
+                return {"status": "failed", "exitCode": 3}, ""
+            return self.command(command, cwd)
+        with mock.patch.object(runtime, "host_record", return_value=dict(HOST)), \
+             mock.patch.object(runtime.shared, "command_result", side_effect=reject), \
+             self.assertRaisesRegex(runtime.VerificationError, "developerIDApplication"):
+            runtime.verify(self.args, self.output)
+        self.assertFalse(any(Path(call[0]).name == "pkglift" for call in self.calls))
+
     def test_wrong_archive_hash_prevents_all_command_execution(self):
         self.args.archive_sha256 = "0" * 64
         with self.assertRaisesRegex(runtime.VerificationError, "Archive SHA-256"):

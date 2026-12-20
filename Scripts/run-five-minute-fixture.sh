@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: Scripts/run-five-minute-fixture.sh [--pkglift PATH] [--keep]
+Usage: Scripts/run-five-minute-fixture.sh [--pkglift PATH] [--check-edits] [--keep]
 
 Run PkgLift's registry validation, analysis, plan, and dry run against a fresh
 copy of the repository-owned PartialSwift fixture. The script never runs
@@ -11,6 +11,7 @@ copy of the repository-owned PartialSwift fixture. The script never runs
 
 Options:
   --pkglift PATH  Use a specific PkgLift executable instead of PATH lookup.
+  --check-edits   Also exercise the deeper read-only check (unreleased source build).
   --keep          Keep the disposable fixture copy after a successful run.
   -h, --help      Show this help.
 EOF
@@ -23,6 +24,7 @@ fail() {
 
 pkglift_argument=""
 keep_fixture=0
+check_edits=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -30,6 +32,10 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || fail "--pkglift requires an executable path"
       pkglift_argument="$2"
       shift 2
+      ;;
+    --check-edits)
+      check_edits=1
+      shift
       ;;
     --keep)
       keep_fixture=1
@@ -166,6 +172,23 @@ printf '%s\n' "$dry_run_output"
   fail "migrate did not report dry-run mode"
 [[ "$dry_run_output" == *"KeychainAccess"* ]] || \
   fail "dry run did not contain the reviewed KeychainAccess migration"
+
+if [[ $check_edits -eq 1 ]]; then
+  edit_check_output="$(
+    cd "$fixture_copy"
+    "$pkglift_binary" migrate \
+      --path "$fixture_copy" \
+      --project "$project_name" \
+      --no-color --check-edits
+  )"
+  printf '%s\n' "$edit_check_output"
+  [[ "$edit_check_output" == *"Static edit check passed."* ]] || \
+    fail "static edit check did not report success"
+  [[ "$edit_check_output" == *"KeychainAccess → SwiftKeychainAccess (KeychainAccess)"* ]] || \
+    fail "static edit check did not report the expected SwiftPM product-to-target link"
+  [[ "$edit_check_output" == *"SDWebImage [BLOCKED]"* ]] || \
+    fail "static edit check did not preserve the reviewed SDWebImage exclusion"
+fi
 
 [[ -f "$plan_path" && ! -L "$plan_path" && -s "$plan_path" ]] || \
   fail "dry run replaced plan.json with an invalid file type"

@@ -122,6 +122,11 @@ def verify(args, output):
     require(run("readQuarantine", ["/usr/bin/xattr", "-p", "com.apple.quarantine", binary]).strip() == quarantine,
             "Could not prove quarantine on the extracted candidate.")
     run("codesignVerify", ["/usr/bin/codesign", "--verify", "--strict", "--verbose=4", binary])
+    # --strict alone also verifies ad-hoc signatures. Require the Developer ID
+    # issuing CA and Application leaf in addition to the existing checks (TN3127).
+    requirement = ("-R=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6]"
+                   " and certificate leaf[field.1.2.840.113635.100.6.1.13]")
+    run("developerIDApplication", ["/usr/bin/codesign", "--verify", "--strict", requirement, binary])
     require(run("version", [binary, "version"]).strip() == args.version, "Candidate version mismatch.")
     run("registryValidate", [binary, "registry", "validate"])
 

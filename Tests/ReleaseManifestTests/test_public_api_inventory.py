@@ -131,6 +131,25 @@ graph = {
         self.assertEqual({"text": "API."}, parent["docComment"]["lines"][0])
         self.assertEqual(2, document["modules"][0]["symbolCount"])
 
+    def test_capture_records_rc_version_and_refuses_malformed_suffixes(self):
+        relative = "Sources/PkgLiftCore/Version.swift"
+        source = self.root / relative
+        inputs = json.loads(self.receipt.read_text())["sourceInputs"]
+        for version in ("1.1.0-rc.1", "1.1.0-rc.", "1.1.0-rc.01", "1.1.0-rc.1.2"):
+            with self.subTest(version=version):
+                source.write_text(f'public let pkgLiftVersion = "{version}"\n')
+                inputs[relative] = hashlib.sha256(source.read_bytes()).hexdigest()
+                self.write_receipt(inputs)
+                output = self.root / (version + ".json")
+                result = self.run_capture("--output", output)
+                if version == "1.1.0-rc.1":
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual(version, json.loads(output.read_text())["packageVersion"])
+                else:
+                    self.assertEqual(1, result.returncode)
+                    self.assertIn("version constant is missing or malformed", result.stderr)
+                    self.assertFalse(output.exists())
+
     def test_check_ignores_internal_source_drift_but_rejects_public_graph_drift(self):
         baseline = self.root / "baseline.json"
         self.assertEqual(0, self.run_capture("--output", baseline).returncode)

@@ -66,12 +66,20 @@ def matches(run, sha, repository):
 
 
 def has_artifact(api, run, sha):
-    matches = [a for a in api.artifacts(run["id"])
+    artifacts = api.artifacts(run["id"])
+    matches = [a for a in artifacts
                if a.get("name") == f"pkglift-macos-arm64-{sha}"
                and a.get("expired") is False and a.get("size_in_bytes", 0) > 0]
     if len(matches) > 1:
         raise DistributionError("Ambiguous distribution artifacts")
-    return len(matches) == 1
+    if not matches:
+        return False
+    expected = f"pkglift-release-runtime-macos14-{sha}-attempt-{run['run_attempt']}"
+    receipts = [a for a in artifacts if a.get("name") == expected]
+    if (len(receipts) != 1 or receipts[0].get("expired") is not False
+            or receipts[0].get("size_in_bytes", 0) <= 0):
+        raise DistributionError("Missing or ambiguous live Sonoma evidence for selected attempt")
+    return True
 
 
 def ensure_distribution(api, sha, repository, *, clock=time.monotonic,

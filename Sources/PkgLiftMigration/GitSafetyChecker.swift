@@ -37,7 +37,12 @@ public struct GitSafetyChecker: Sendable {
     
     public func check(directory: URL) throws -> GitSafetyResult {
         let executable = "/usr/bin/git"
-        let args = ["-C", directory.path, "status", "--porcelain"]
+        // Observe untracked files even if the user's Git configuration hides
+        // them, without the optional index refresh performed by git status.
+        let args = [
+            "-C", directory.path, "--no-optional-locks", "status",
+            "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none",
+        ]
 
         let result = try processRunner.run(executable: executable, arguments: args)
         if result.exitCode != 0 {

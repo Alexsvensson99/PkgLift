@@ -50,7 +50,11 @@ public struct StructuralVerifier: Sendable {
         // Check 1: Project file parses correctly
         let analyzer = XcodeProjectAnalyzer()
         do {
-            let result = try analyzer.analyzeProject(at: projectPath)
+            let expectedLinks = expectedProducts.map {
+                XcodeProductLink(repositoryURL: $0.repositoryURL, productName: $0.productName, targetName: $0.targetName)
+            }
+            let inspection = try analyzer.analyzeProject(at: projectPath, checking: expectedLinks)
+            let result = inspection.analysis
 
             checks.append(VerificationCheck(
                 name: "project_parses",
@@ -76,24 +80,19 @@ public struct StructuralVerifier: Sendable {
                 }
             }
 
-            for expected in expectedProducts {
-                let package = result.swiftPMState.packages.first {
-                    RepositoryIdentity.matches($0.repositoryURL, expected.repositoryURL)
-                }
-                let found = package?.linkedProducts.contains {
-                    $0.productName == expected.productName && $0.targetName == expected.targetName
-                } == true
+            for (expected, status) in zip(expectedProducts, inspection.linkChecks) {
+                let found = status == .linked
                 checks.append(VerificationCheck(
                     name: "product_\(expected.productName)_\(expected.targetName)",
                     description: "SwiftPM product '\(expected.productName)' is linked to target '\(expected.targetName)'",
                     passed: found,
-                    detail: found ? nil : "Expected package product linkage was not found"
+                    detail: found ? nil : status.rawValue
                 ))
                 if !found {
                     issues.append(MigrationIssue(
                         severity: .error,
                         message: "Expected SwiftPM product link not found",
-                        detail: "\(expected.productName) from \(expected.repositoryURL) should be linked to \(expected.targetName)"
+                        detail: "\(expected.productName) from \(expected.repositoryURL) should be linked to \(expected.targetName): \(status.rawValue)"
                     ))
                 }
             }

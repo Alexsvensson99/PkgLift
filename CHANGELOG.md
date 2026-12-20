@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-20
+
+Source preparation for the unreleased 1.1.0 candidate. Regenerate saved
+executable plans from earlier versions with
+`pkglift plan` using the same project selection. Review the new plan and run
+`pkglift migrate` followed by `pkglift migrate --check-edits` before applying.
+Keep the saved producer version and migration evidence intact.
+
+### Added
+- Add `pkglift plan --preview` to show the proposed AUTO actions and why other
+  dependencies remain outside automatic migration, without writing a saved plan.
+- Add `pkglift migrate --check-edits` to verify a saved plan and rehearse the
+  proposed Podfile and Xcode edits in memory, without writing files, resolving
+  packages, or building.
+
+### Fixed
+- Keep AppleDouble metadata out of the release tarball so its contents pass the runtime archive check.
+- Refuse a same-named unrelated item in an Xcode target's Frameworks phase
+  instead of treating it as proof of the required SwiftPM product link.
+- Verify that the exact declared SwiftPM product is linked once in the target's
+  Frameworks build phase. Missing, duplicate, or unrelated links no longer pass
+  structural verification merely because the product is declared.
+- Do not let Git status display preferences hide untracked files or dirty
+  submodules from the apply safety check. Respect explicit Git ignore rules.
+
+### Changed
+- Clarify that the December 2 CocoaPods Trunk publishing cutoff is not a shutdown
+  of downloads or private spec repositories.
+
 ## [1.0.1] - 2026-10-02
 
 Published as [PkgLift 1.0.1](https://github.com/Alexsvensson99/PkgLift/releases/tag/v1.0.1).

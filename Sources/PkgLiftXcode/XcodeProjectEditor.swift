@@ -36,6 +36,23 @@ public enum XcodeProjectEditorError: Error, LocalizedError, Sendable {
     }
 }
 
+package enum XcodeEditCheckError: LocalizedError, Sendable {
+    case frameworkNameConflict(product: String, target: String)
+    case projectEncodingFailed(String)
+    case productLinkUnverified(product: String, target: String, status: XcodeProductLink.Status)
+
+    package var errorDescription: String? {
+        switch self {
+        case .frameworkNameConflict(let product, let target):
+            return "An existing Frameworks entry named '\(product)' in target '\(target)' is not the selected SwiftPM product. Review the existing link before migrating."
+        case .projectEncodingFailed(let path):
+            return "Could not encode and check the proposed Xcode project edits: \(path)"
+        case .productLinkUnverified(let product, let target, let status):
+            return "Could not verify the SwiftPM product '\(product)' in target '\(target)': \(status.rawValue)."
+        }
+    }
+}
+
 /// Editor for modifying an Xcode project to support SwiftPM migration.
 public struct XcodeProjectEditor: Sendable {
     
@@ -54,7 +71,17 @@ public struct XcodeProjectEditor: Sendable {
         to projectPath: String
     ) throws {
         let xcodeproj = try openProject(at: projectPath)
-        let pbxproj = xcodeproj.pbxproj
+        if try addPackage(repositoryURL: repositoryURL, requirement: requirement, to: xcodeproj.pbxproj, projectPath: projectPath) {
+            try saveProject(xcodeproj, at: projectPath)
+        }
+    }
+
+    private func addPackage(
+        repositoryURL: String,
+        requirement: SwiftPMVersionRequirement,
+        to pbxproj: PBXProj,
+        projectPath: String
+    ) throws -> Bool {
         guard let project = pbxproj.rootObject else {
             throw XcodeProjectEditorError.invalidProject(projectPath)
         }
@@ -70,9 +97,9 @@ public struct XcodeProjectEditor: Sendable {
             }) else {
                 throw XcodeProjectEditorError.packageRequirementConflict(repositoryURL)
             }
-            return
+            return false
         }
-        
+
         // Convert SwiftPMVersionRequirement to XCRemoteSwiftPackageReference.VersionRequirement
         let versionReq: XCRemoteSwiftPackageReference.VersionRequirement
         switch requirement {
@@ -97,8 +124,7 @@ public struct XcodeProjectEditor: Sendable {
         
         pbxproj.add(object: packageRef)
         project.remotePackages.append(packageRef)
-        
-        try saveProject(xcodeproj, at: projectPath)
+        return true
     }
     
     /// Links a SwiftPM product to a specific target in the project.
@@ -116,8 +142,62 @@ public struct XcodeProjectEditor: Sendable {
         in projectPath: String
     ) throws {
         let xcodeproj = try openProject(at: projectPath)
-        let pbxproj = xcodeproj.pbxproj
-        
+        try linkProduct(productName: productName, targetName: targetName, repositoryURL: repositoryURL, in: xcodeproj.pbxproj)
+        try saveProject(xcodeproj, at: projectPath)
+    }
+
+    /// Rehearses the same package and product operations as apply, confined to
+    /// an in-memory project graph. Encode and reload to check actual PBX links.
+    package func checkEdits(
+        at projectPath: String,
+        packages: [(repositoryURL: String, requirement: SwiftPMVersionRequirement)],
+        links: [(repositoryURL: String, productName: String, targetName: String)]
+    ) throws {
+        let project = try openProject(at: projectPath).pbxproj
+        for package in packages {
+            _ = try addPackage(repositoryURL: package.repositoryURL, requirement: package.requirement, to: project, projectPath: projectPath)
+        }
+        for link in links {
+            try linkProduct(productName: link.productName, targetName: link.targetName, repositoryURL: link.repositoryURL, in: project)
+        }
+
+        let decoded: PBXProj
+        do {
+            guard let data = try project.dataRepresentation(outputSettings: PBXOutputSettings()) else {
+                throw XcodeEditCheckError.projectEncodingFailed(projectPath)
+            }
+            decoded = try PBXProj(data: data)
+        } catch {
+            throw XcodeEditCheckError.projectEncodingFailed(projectPath)
+        }
+        guard let root = try decoded.rootProject() else {
+            throw XcodeEditCheckError.projectEncodingFailed(projectPath)
+        }
+        for package in packages {
+            let existing = root.remotePackages.filter {
+                hasSameRepository($0.repositoryURL, as: package.repositoryURL)
+            }
+            guard !existing.isEmpty, existing.allSatisfy({
+                swiftPMRequirement(from: $0.versionRequirement) == package.requirement
+            }) else {
+                throw XcodeEditCheckError.projectEncodingFailed(projectPath)
+            }
+        }
+        for link in links {
+            let expected = XcodeProductLink(repositoryURL: link.repositoryURL, productName: link.productName, targetName: link.targetName)
+            let status = expected.status(in: root)
+            guard status == .linked else {
+                throw XcodeEditCheckError.productLinkUnverified(product: link.productName, target: link.targetName, status: status)
+            }
+        }
+    }
+
+    private func linkProduct(
+        productName: String,
+        targetName: String,
+        repositoryURL: String,
+        in pbxproj: PBXProj
+    ) throws {
         guard let target = pbxproj.nativeTargets.first(where: { $0.name == targetName }) else {
             throw XcodeProjectEditorError.targetNotFound(targetName)
         }
@@ -151,38 +231,36 @@ public struct XcodeProjectEditor: Sendable {
             productDependency = dependency
         }
 
-        // Make sure the dependency is linked to target.
-        if !(target.packageProductDependencies ?? []).contains(where: {
-            $0.productName == productName && hasSameRepository($0.package?.repositoryURL, as: targetRepositoryURL)
-        }) {
-            target.packageProductDependencies?.append(productDependency)
-        }
-
-        // Add to the target's frameworks build phase.
         guard let phase = try target.frameworksBuildPhase() else {
             throw XcodeProjectEditorError.buildPhaseNotFound(targetName)
         }
-        let buildFile = PBXBuildFile(product: productDependency)
 
-        let alreadyLinked = phase.files?.contains {
-            if let linkedProduct = $0.product {
-                return linkedProduct.productName == productName
-                    && hasSameRepository(linkedProduct.package?.repositoryURL, as: targetRepositoryURL)
-            }
-            if let file = $0.file {
-                return file.name == productName
-            }
-            return false
-        } == true
-
-        if !alreadyLinked {
-            pbxproj.add(object: buildFile)
-            phase.files?.append(buildFile)
+        let existingFiles = phase.files ?? []
+        let alreadyLinked = existingFiles.contains {
+            $0.product?.uuid == productDependency.uuid
         }
-        
-        try saveProject(xcodeproj, at: projectPath)
+        if !alreadyLinked {
+            // A same-named non-package file or a different product reference
+            // does not prove that the selected SwiftPM product is linked.
+            guard !existingFiles.contains(where: {
+                let fileNames = [$0.file?.name, $0.file?.path.map { ($0 as NSString).lastPathComponent }]
+                return fileNames.contains(productName) || fileNames.contains("\(productName).framework")
+                    || fileNames.contains("\(productName).xcframework") || $0.product?.productName == productName
+            }) else {
+                throw XcodeEditCheckError.frameworkNameConflict(product: productName, target: targetName)
+            }
+            let buildFile = PBXBuildFile(product: productDependency)
+            pbxproj.add(object: buildFile)
+            phase.files = existingFiles + [buildFile]
+        }
+
+        let expected = XcodeProductLink(repositoryURL: targetRepositoryURL, productName: productName, targetName: targetName)
+        let status = expected.status(in: project)
+        guard status == .linked else {
+            throw XcodeEditCheckError.productLinkUnverified(product: productName, target: targetName, status: status)
+        }
     }
-    
+
     // MARK: - Private Helpers
     
     private func openProject(at path: String) throws -> XcodeProj {

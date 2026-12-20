@@ -43,6 +43,22 @@ public struct MigrationEngine: Sendable {
         }
     }
 
+    /// Checks the static Podfile and PBX edits without writing either file,
+    /// creating recovery state, resolving packages, or running a build.
+    package func checkEdits(
+        prepared: PreparedMigration,
+        podfileURL: URL,
+        projectPath: String
+    ) throws {
+        let proposed = try preparePodfileEdit(prepared: prepared, podfileURL: podfileURL)
+        try verifyPodRemoval(in: proposed, pods: prepared.podsToRemove)
+        try XcodeProjectEditor().checkEdits(
+            at: projectPath,
+            packages: prepared.packagesToAdd.map { ($0.repositoryURL, $0.requirement) },
+            links: prepared.productsToLink.map { ($0.repositoryURL, $0.productName, $0.targetName) }
+        )
+    }
+
     /// Applies a validated contract with rollback across the Podfile and project.
     /// Checkpoints run on the normal call stack, never in a signal handler.
     public func execute(
@@ -58,16 +74,7 @@ public struct MigrationEngine: Sendable {
         // A library caller can enter here without the CLI's analyzer. Refuse
         // unsupported formats before creating recovery state or changing Podfile.
         try XcodeProjectFormatGuard.validate(at: projectPath)
-        let podfileEditor = PodfileEditor()
-        let podfileContent = try String(contentsOf: podfileURL, encoding: .utf8)
-        let podfileEdit = podfileEditor.removeWithResult(
-            pods: prepared.podsToRemove,
-            from: podfileContent
-        )
-        let missingPodDeclarations = prepared.podsToRemove.subtracting(podfileEdit.removedPods)
-        if !missingPodDeclarations.isEmpty {
-            throw MigrationEngineError.missingPodDeclarations(missingPodDeclarations.sorted())
-        }
+        let proposedPodfile = try preparePodfileEdit(prepared: prepared, podfileURL: podfileURL)
 
         let projectURL = URL(fileURLWithPath: projectPath)
         let xcodeEditor = XcodeProjectEditor()
@@ -78,7 +85,7 @@ public struct MigrationEngine: Sendable {
         ) {
             try checkpoint(.beforeMutation)
             try checkCancellation()
-            try podfileEdit.content.write(to: podfileURL, atomically: true, encoding: .utf8)
+            try proposedPodfile.write(to: podfileURL, atomically: true, encoding: .utf8)
             try checkpoint(.podfileWritten)
             try checkCancellation()
 
@@ -108,11 +115,25 @@ public struct MigrationEngine: Sendable {
             // Verify the actual written Podfile before finalizing recovery
             // state; any failed postcondition follows normal rollback.
             let written = try String(contentsOf: podfileURL, encoding: .utf8)
-            let parsed = PodfileParser().parse(content: written)
-            guard !parsed.features.hasDynamicRuby,
-                  prepared.podsToRemove.isDisjoint(with: parsed.directDependencies.map(\.name)) else {
-                throw MigrationEngineError.podRemovalNotVerified
-            }
+            try verifyPodRemoval(in: written, pods: prepared.podsToRemove)
+        }
+    }
+
+    private func preparePodfileEdit(prepared: PreparedMigration, podfileURL: URL) throws -> String {
+        let original = try String(contentsOf: podfileURL, encoding: .utf8)
+        let edit = PodfileEditor().removeWithResult(pods: prepared.podsToRemove, from: original)
+        let missing = prepared.podsToRemove.subtracting(edit.removedPods)
+        guard missing.isEmpty else {
+            throw MigrationEngineError.missingPodDeclarations(missing.sorted())
+        }
+        return edit.content
+    }
+
+    private func verifyPodRemoval(in podfile: String, pods: Set<String>) throws {
+        let parsed = PodfileParser().parse(content: podfile)
+        guard !parsed.features.hasDynamicRuby,
+              pods.isDisjoint(with: parsed.directDependencies.map(\.name)) else {
+            throw MigrationEngineError.podRemovalNotVerified
         }
     }
 

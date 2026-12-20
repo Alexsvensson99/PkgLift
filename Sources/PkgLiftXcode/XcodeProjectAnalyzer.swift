@@ -66,6 +66,14 @@ public struct XcodeProjectAnalyzer: Sendable {
         at path: String,
         containedIn rootPath: String? = nil
     ) throws -> XcodeAnalysisResult {
+        try analyzeProject(at: path, containedIn: rootPath, checking: []).analysis
+    }
+
+    package func analyzeProject(
+        at path: String,
+        containedIn rootPath: String? = nil,
+        checking links: [XcodeProductLink]
+    ) throws -> (analysis: XcodeAnalysisResult, linkChecks: [XcodeProductLink.Status]) {
         let projectURL = URL(fileURLWithPath: path, isDirectory: true)
             .standardized
             .resolvingSymlinksInPath()
@@ -257,13 +265,14 @@ public struct XcodeProjectAnalyzer: Sendable {
             hasPackageResolved: hasPackageResolved
         )
         
-        return XcodeAnalysisResult(
+        let analysis = XcodeAnalysisResult(
             projectInfo: projectInfo,
             swiftPMState: swiftPMState,
             targets: targetInfos,
             hasCocoaPodsIntegration: hasCocoaPodsIntegration,
             hasCarthageIntegration: hasCarthageIntegration
         )
+        return (analysis, links.map { $0.status(in: pbxProject) })
     }
 
     private static func hasCarthageEvidence(in phase: PBXBuildPhase) -> Bool {

@@ -228,6 +228,45 @@ final class XcodeProjectEditorTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: projectFile), before)
     }
 
+    func testSameNamedManualFrameworkDoesNotSatisfyPackageLink() throws {
+        let fixture = try makeProjectFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let project = try XcodeProj(pathString: fixture.project.path)
+        let target = try XCTUnwrap(project.pbxproj.nativeTargets.first)
+        let phase = try XCTUnwrap(try target.frameworksBuildPhase())
+        let unrelated = PBXFileReference(sourceTree: .group, path: "Vendor/Alamofire.framework")
+        let file = PBXBuildFile(file: unrelated)
+        project.pbxproj.add(object: unrelated)
+        project.pbxproj.add(object: file)
+        phase.files = [file]
+        try project.writePBXProj(path: Path(fixture.project.path), override: true, outputSettings: PBXOutputSettings())
+
+        let repo = "https://github.com/Alamofire/Alamofire"
+        let editor = XcodeProjectEditor()
+        let projectFile = fixture.project.appendingPathComponent("project.pbxproj")
+        let before = try Data(contentsOf: projectFile)
+        func assertConflict(_ error: Error) {
+            guard case XcodeEditCheckError.frameworkNameConflict(let product, let targetName) = error else {
+                return XCTFail("Expected framework name conflict, got \(error)")
+            }
+            XCTAssertEqual(product, "Alamofire")
+            XCTAssertEqual(targetName, "App")
+        }
+        XCTAssertThrowsError(try editor.checkEdits(
+            at: fixture.project.path,
+            packages: [(repo, .exact("5.0.0"))],
+            links: [(repo, "Alamofire", "App")]
+        ), "", assertConflict)
+        XCTAssertEqual(try Data(contentsOf: projectFile), before)
+
+        try editor.addSwiftPMPackage(repositoryURL: repo, requirement: .exact("5.0.0"), to: fixture.project.path)
+        let afterAdding = try Data(contentsOf: projectFile)
+        XCTAssertThrowsError(try editor.linkSwiftPMProduct(
+            productName: "Alamofire", toTarget: "App", repositoryURL: repo, in: fixture.project.path
+        ), "", assertConflict)
+        XCTAssertEqual(try Data(contentsOf: projectFile), afterAdding)
+    }
+
     func testCaseSensitiveRepositoryPathsAreNotCollapsed() throws {
         let fixture = try makeProjectFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }

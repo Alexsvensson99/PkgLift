@@ -35,7 +35,8 @@ class Fake:
         return self.states.get(identifier, run(identifier))
 
     def artifacts(self, identifier):
-        return [dict(name=f'pkglift-macos-arm64-{SHA}', expired=self.expired and identifier == 1, size_in_bytes=20)]
+        return [dict(name=f'pkglift-macos-arm64-{SHA}', expired=self.expired and identifier == 1, size_in_bytes=20),
+                dict(name=f'pkglift-release-runtime-macos14-{SHA}-attempt-1', expired=False, size_in_bytes=10)]
 
     def main_sha(self):
         return self.main
@@ -51,6 +52,17 @@ class Fake:
 
 
 class DistributionTests(unittest.TestCase):
+    def test_no_reuse_or_dispatch_with_missing_stale_or_ambiguous_sonoma_evidence(self):
+        package, receipt = Fake([]).artifacts(1)
+        for receipts in ([], [dict(receipt, expired=True)], [dict(receipt, size_in_bytes=0)],
+                         [dict(receipt, name=receipt["name"][:-1] + "2")], [receipt, receipt]):
+            with self.subTest(receipts=receipts):
+                api = Fake([[run()]])
+                api.artifacts = lambda _: [package, *receipts]
+                with self.assertRaisesRegex(Error, "Sonoma"):
+                    api.execute()
+                self.assertEqual(api.posts, 0)
+
     def test_reuses_success_without_dispatch(self):
         api = Fake([[run()]])
         self.assertEqual(api.execute(), 1)
