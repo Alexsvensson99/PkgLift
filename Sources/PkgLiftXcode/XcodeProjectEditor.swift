@@ -142,7 +142,10 @@ public struct XcodeProjectEditor: Sendable {
         in projectPath: String
     ) throws {
         let xcodeproj = try openProject(at: projectPath)
-        try linkProduct(productName: productName, targetName: targetName, repositoryURL: repositoryURL, in: xcodeproj.pbxproj)
+        try linkProduct(
+            productName: productName, targetName: targetName, repositoryURL: repositoryURL,
+            in: xcodeproj.pbxproj, projectPath: projectPath
+        )
         try saveProject(xcodeproj, at: projectPath)
     }
 
@@ -158,7 +161,10 @@ public struct XcodeProjectEditor: Sendable {
             _ = try addPackage(repositoryURL: package.repositoryURL, requirement: package.requirement, to: project, projectPath: projectPath)
         }
         for link in links {
-            try linkProduct(productName: link.productName, targetName: link.targetName, repositoryURL: link.repositoryURL, in: project)
+            try linkProduct(
+                productName: link.productName, targetName: link.targetName, repositoryURL: link.repositoryURL,
+                in: project, projectPath: projectPath
+            )
         }
 
         let decoded: PBXProj
@@ -185,7 +191,7 @@ public struct XcodeProjectEditor: Sendable {
         }
         for link in links {
             let expected = XcodeProductLink(repositoryURL: link.repositoryURL, productName: link.productName, targetName: link.targetName)
-            let status = expected.status(in: root)
+            let status = expected.status(in: root, projectPath: projectPath)
             guard status == .linked else {
                 throw XcodeEditCheckError.productLinkUnverified(product: link.productName, target: link.targetName, status: status)
             }
@@ -196,7 +202,8 @@ public struct XcodeProjectEditor: Sendable {
         productName: String,
         targetName: String,
         repositoryURL: String,
-        in pbxproj: PBXProj
+        in pbxproj: PBXProj,
+        projectPath: String
     ) throws {
         guard let target = pbxproj.nativeTargets.first(where: { $0.name == targetName }) else {
             throw XcodeProjectEditorError.targetNotFound(targetName)
@@ -255,7 +262,7 @@ public struct XcodeProjectEditor: Sendable {
         }
 
         let expected = XcodeProductLink(repositoryURL: targetRepositoryURL, productName: productName, targetName: targetName)
-        let status = expected.status(in: project)
+        let status = expected.status(in: project, projectPath: projectPath)
         guard status == .linked else {
             throw XcodeEditCheckError.productLinkUnverified(product: productName, target: targetName, status: status)
         }

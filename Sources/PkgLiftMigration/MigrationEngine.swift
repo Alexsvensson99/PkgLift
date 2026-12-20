@@ -52,6 +52,10 @@ public struct MigrationEngine: Sendable {
     ) throws {
         let proposed = try preparePodfileEdit(prepared: prepared, podfileURL: podfileURL)
         try verifyPodRemoval(in: proposed, pods: prepared.podsToRemove)
+        try checkXcodeEdits(prepared, at: projectPath)
+    }
+
+    private func checkXcodeEdits(_ prepared: PreparedMigration, at projectPath: String) throws {
         try XcodeProjectEditor().checkEdits(
             at: projectPath,
             packages: prepared.packagesToAdd.map { ($0.repositoryURL, $0.requirement) },
@@ -75,6 +79,12 @@ public struct MigrationEngine: Sendable {
         // unsupported formats before creating recovery state or changing Podfile.
         try XcodeProjectFormatGuard.validate(at: projectPath)
         let proposedPodfile = try preparePodfileEdit(prepared: prepared, podfileURL: podfileURL)
+
+        // Rehearse product links before creating backups or removing any pod.
+        // The editor also validates each link again against the graph it writes.
+        if !prepared.productsToLink.isEmpty {
+            try checkXcodeEdits(prepared, at: projectPath)
+        }
 
         let projectURL = URL(fileURLWithPath: projectPath)
         let xcodeEditor = XcodeProjectEditor()
