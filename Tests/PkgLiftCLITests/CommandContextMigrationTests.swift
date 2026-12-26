@@ -290,6 +290,50 @@ final class CommandContextMigrationTests: XCTestCase {
         try await dryRun.run()
     }
 
+    func testApplyStopsBeforeWritesWhenSubmoduleMetadataIsBroken() async throws {
+        let fixture = try makeFixture(
+            podfile: "target 'App' do\n  pod 'Alamofire'\nend\n",
+            lockfile: "PODS:\n  - Alamofire (5.0.0)\nDEPENDENCIES:\n  - Alamofire\n",
+            targetNames: ["App"]
+        )
+        let root = fixture.root
+        defer { try? FileManager.default.removeItem(at: root) }
+        let args = ["--path", root.path, "--project", fixture.project.path]
+        var plan = try PlanCommand.parse(args)
+        try await plan.run()
+
+        try runGit(["init", "--quiet"], in: root)
+        try runGit(["add", "--", "Podfile"], in: root)
+        try runGit([
+            "-c", "user.name=PkgLift Tests", "-c", "user.email=pkglift-tests@example.invalid",
+            "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "Fixture",
+        ], in: root)
+        let head = try ProcessRunner().run(
+            executable: "/usr/bin/git", arguments: ["-C", root.path, "rev-parse", "HEAD"]
+        )
+        XCTAssertTrue(head.succeeded)
+        try runGit(["update-index", "--add", "--cacheinfo", "160000,\(head.trimmedStdout),Vendor"], in: root)
+        try runGit(["config", "--local", "submodule.Vendor.ignore", "all"], in: root)
+        let vendor = root.appendingPathComponent("Vendor")
+        try FileManager.default.createDirectory(at: vendor, withIntermediateDirectories: false)
+        try Data("gitdir: ../.git/modules/missing\n".utf8).write(to: vendor.appendingPathComponent(".git"))
+
+        let files = [
+            root.appendingPathComponent("Podfile"), root.appendingPathComponent(".pkglift/plan.json"),
+            fixture.project.appendingPathComponent("project.pbxproj"),
+        ]
+        let before = try files.map { try Data(contentsOf: $0) }
+        var apply = try MigrateCommand.parse(args + ["--apply"])
+        do {
+            try await apply.run()
+            XCTFail("An indeterminate Git status must stop apply")
+        } catch GitSafetyError.statusFailed {
+            // Expected even when Git is configured to hide changes under Vendor.
+        }
+        XCTAssertEqual(try files.map { try Data(contentsOf: $0) }, before)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(".pkglift/backup").path))
+    }
+
     func testDirtyGitProjectRefusesBeforeMutationAndAllowDirtyOverrides() async throws {
         let fixture = try makeFixture(
             podfile: "target 'App' do\n  pod 'Alamofire'\nend\n",
