@@ -124,12 +124,6 @@ class ReleaseWorkflowAcceptanceTests(unittest.TestCase):
             {"PKGLIFT_BIN": "${{ env.PKGLIFT_RELEASE_ACCEPTANCE_BIN }}"},
         )
 
-        partial = self.step("Accept Signed Candidate Partial Migration", self.acceptance_steps)["run"]
-        self.assertIn("Scripts/run-partial-migration-pilot.py", partial)
-        self.assertIn("--case PartialMixed", partial)
-        self.assertIn('--pkglift "$PKGLIFT_RELEASE_ACCEPTANCE_BIN"', partial)
-        self.assertIn("--jobs 2", partial)
-
         refusal = self.step("Accept Signed Candidate Conservative Refusal", self.acceptance_steps)["run"]
         self.assertIn("Scripts/run-real-project-refusal.py", refusal)
         refusal_arguments = shlex.split(refusal)
@@ -138,6 +132,24 @@ class ReleaseWorkflowAcceptanceTests(unittest.TestCase):
         self.assertIn(refusal_case, refusal_cases)
         self.assertEqual(refusal_cases[refusal_case], "hammerspoon")
         self.assertIn('--pkglift "$PKGLIFT_RELEASE_ACCEPTANCE_BIN"', refusal)
+
+    def test_signed_partial_migration_requires_both_read_only_checks_on_staged_binary(self) -> None:
+        # The runner's --check-edits enables plan --preview as well as migrate --check-edits.
+        # A skipped job or step can otherwise appear successful without testing the candidate.
+        self.assertNotIn("if", self.acceptance)
+        self.assertNotIn("continue-on-error", self.acceptance)
+        name = "Accept Signed Candidate Partial Migration"
+        self.assertEqual(self.step(name, self.acceptance_steps), {
+            "name": name,
+            "run": (
+                'python3 Scripts/run-partial-migration-pilot.py --case PartialMixed '
+                '--output "$RUNNER_TEMP/pkglift-release-partial" '
+                '--pkglift "$PKGLIFT_RELEASE_ACCEPTANCE_BIN" --check-edits --jobs 2'
+            ),
+        })
+        stage = self.step("Stage Exact Signed Candidate for Workflow Acceptance", self.acceptance_steps)
+        self.assertNotIn("if", stage)
+        self.assertIn('echo "PKGLIFT_RELEASE_ACCEPTANCE_BIN=$binary_path"', stage["run"])
 
     def test_acceptance_evidence_is_separate_from_public_distribution_input(self) -> None:
         acceptance = self.step(

@@ -114,6 +114,50 @@ Create a second protected environment named `production-release` with required
 maintainer approval and no signing secrets. Only the job that uploads validated
 artifacts to a public GitHub Release receives `contents: write` permission.
 
+## 1.1.0 decision order
+
+The source PR, signing, Sonoma review and production approval are separate
+decisions. Use the existing protected environments without bypass. An owner
+must resolve any requirement for final signed bytes **before** source merge
+by explicitly agreeing to the staged order below. Until then keep the PR in
+draft. A PR build, ad hoc archive or historical release cannot meet that
+requirement. This checklist grants no approval.
+
+1. **Preparation (F).** Review the source diff and all required checks with
+   the repository owner. Confirm the physical Sonoma host, operator and
+   approval windows are available before starting release work. Merge only
+   the approved preparation, with no manifest or tag. Record the resulting
+   main SHA F and the successful positive pilot **push** run on F. Repeat
+   [external qualification](Qualification-1.0.1.md) on F before carrying
+   forward any claims based on that earlier run.
+2. **Manifest (M).** The release maintainer verifies the stable version,
+   dated changelog, merged preparation PR, exact F run and absent tag. The
+   only change in the next commit must be a reviewed
+   `.github/releases/v1.1.0.json` with F as its sole parent. Stop if main
+   advances. M starts the release workflow and must never be used for a trial.
+3. **Signed M.** After protected signing approval, require notarization,
+   quarantine verification and the same-run macOS 15 consumer results.
+   Match the M SHA, run, attempt and archive, binary and registry-bundle
+   hashes in `candidate-identity.txt` to the package and original records.
+   Inspect `partial-migration/summary.json` for `PartialMixed`, matching
+   `sourceCommit` and `binarySHA256`, `status: passed`, both builds passed
+   and true `dryRunUnchanged`, `planPreviewUnchanged` and
+   `staticEditCheckUnchanged`. Check the preview and edit logs as well as
+   full migration and conservative refusal. The generic pilot's
+   `releaseAcceptance: false` means its standalone report cannot authorize
+   publication.
+4. **Sonoma.** Require the [protected runtime review and separate physical
+   consumer record](SonomaRuntime.md#physical-consumer-acceptance-for-110)
+   for the same signed M. Missing observations or an expired window stop
+   the release. Never reuse an approval from another attempt.
+5. **Production.** The owner reviews the exact selected package and Sonoma
+   evidence before approving production. Apply the workflow contract below,
+   including the second digest check before tagging and unauthenticated
+   readback after publication. Only then update the existing tap from the
+   verified public archive. Verify a clean install, version, registry, test
+   and uninstall. Update the support matrix, security policy, notes and
+   installation instructions to reflect each channel's verified status.
+
 ## Workflow contract
 
 - Prepare and merge the complete product release first. Then create a separate
@@ -165,8 +209,9 @@ artifacts to a public GitHub Release receives `contents: write` permission.
   recorded archive and executable hashes. A dependent consumer-acceptance job
   with read-only permissions and no signing secrets downloads those exact bytes
   and exercises
-  a complete supported migration through apply and build, a partial migration
-  that retains CocoaPods dependencies through apply and build, and a
+  a complete supported migration through apply and build, a PartialMixed
+  dry run, plan preview and in-memory edit check followed by apply and
+  build with the retained CocoaPods dependency, and a
   conservative refusal that must leave the fixture unchanged. An operator runs
   the [Sonoma runtime check](SonomaRuntime.md) offline on Apple Silicon using
   the same signed artifact. The dependent hosted job verifies the protected

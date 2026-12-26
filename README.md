@@ -30,30 +30,38 @@ bash Scripts/run-five-minute-fixture.sh
 
 The script runs registry validation, analysis, plan generation, and `migrate` in dry-run mode. It verifies the reviewed plan stays unchanged, tracked and staged content stay clean, and that plan is the only untracked file. It then removes the disposable copy after a successful run. It never runs `--apply`, CocoaPods, `xcodebuild`, a simulator, or code from your project. Pass `--keep` to inspect the copy afterward or `--pkglift /absolute/path/to/pkglift` to use a locally built executable.
 
-To test the unreleased edit check as well, add `--check-edits` to the script and
-point `--pkglift` at a current source build.
+If you built the unreleased 1.1.0 source with `swift build -c release`, use
+that executable explicitly to include the in-memory edit check.
+
+```bash
+bash Scripts/run-five-minute-fixture.sh --pkglift .build/release/pkglift --check-edits
+```
 
 This is a source-checkout demonstration, not a compatibility result for your app. Continue with the [First Pilot guide](Documentation/FirstPilot.md) when you are ready to test a recoverable copy of your own project.
 
 ## What PkgLift Does
 
-On an unreleased source build, run `pkglift plan --preview` for a read-only
-first look at which dependencies could move and which need review. The preview
-does not create or replace `.pkglift/plan.json`. After saving and reviewing a
-plan with `pkglift plan`, run `pkglift migrate --check-edits` on the same
-source build to test the proposed Podfile and Xcode edits in memory. It reports
-the package requirements and target links checked. It does not resolve
-dependencies or build. Both flags are unavailable in the signed 1.0.1 release.
+The [unreleased 1.1.0 source](Documentation/ReleaseNotes-1.1.0.md) adds two
+ways to review a migration. Run `pkglift plan --preview` for a fresh assessment
+without creating, replacing or validating a saved plan. After saving a plan
+with `pkglift plan` and reviewing it, run `pkglift migrate --check-edits` to
+rehearse the Podfile and Xcode edits in memory. Neither command resolves
+packages or builds the project. The signed 1.0.1 release lacks both flags.
 
 PkgLift automates the evidence-backed parts of moving a native iOS or macOS Xcode project from CocoaPods to Swift Package Manager (SwiftPM), while preserving uncertain dependencies under CocoaPods for human review.
 
+For a first look with the published CLI, start in a recoverable copy with
+a successful baseline build. Check the version and project selection.
+
 ```bash
-pkglift analyze
-pkglift plan
-pkglift migrate                         # dry run; no project mutation
-pkglift migrate --apply                 # reviewed AUTO entries only
-pkglift verify --build --scheme MyApp
+pkglift version
+pkglift registry validate --path .
+pkglift analyze --path .
 ```
+
+With a 1.1.0 source build, you can now run `pkglift plan --preview --path .`.
+When ready to save a plan, follow the [review steps](#quick-start). Stop
+after the dry run for a first evaluation.
 
 ## A Reviewed Migration, Not a Conversion Guess
 
@@ -230,10 +238,15 @@ Apple-notarized Apple Silicon binaries. The package minimum is macOS 14; check
 the [tested runtime and consumer environments](Documentation/Environments-1.0.md)
 when selecting a host and Xcode toolchain.
 
-Install with Homebrew:
+Install the stable version with Homebrew and check which executable your
+shell runs. The [tap formula](https://github.com/Alexsvensson99/homebrew-tap/blob/main/Formula/pkglift.rb)
+currently installs 1.0.1.
 
 ```bash
 brew install Alexsvensson99/tap/pkglift
+command -v pkglift
+pkglift version
+pkglift registry validate
 ```
 
 Release archives are also available from [GitHub Releases](https://github.com/Alexsvensson99/PkgLift/releases). Maintainer signing, notarization, and release instructions are documented in [Distribution](Documentation/Distribution.md).
@@ -265,13 +278,18 @@ Trying PkgLift for the first time? Start with the [repository-owned five-minute 
 
 1. Navigate to the repository root containing the `Podfile`; Xcode projects and workspaces may be nested beneath it.
 2. Run `pkglift analyze` to see what PkgLift can classify.
-3. Run `pkglift plan` to generate `.pkglift/plan.json`.
+3. With the 1.1.0 source build, optionally run `pkglift plan --preview` first. Run `pkglift plan` when you are ready to create or replace `.pkglift/plan.json`.
 4. Review every entry in the plan.
-5. Run `pkglift migrate` for a validated dry run.
-6. Keep the generated `.pkglift/plan.json` from appearing as an untracked change. For a one-off test, add only that file to the repository-local Git exclude; for a shared policy, add it to `.gitignore` and commit the policy change. See [Testing PkgLift on a Real Project](Documentation/RealWorldTesting.md) for the safe commands and review flow.
-7. Confirm that `git status --short` is empty, then run `pkglift migrate --apply`.
-8. Run `pod install` so CocoaPods updates the dependencies that remain.
-9. Run `pkglift verify`; add `--build --scheme <scheme>` for a full build.
+5. Run `pkglift migrate` for a validated dry run. With the same 1.1.0 source build, optionally run `pkglift migrate --check-edits`. Confirm that the plan and project did not change.
+
+### Applying a reviewed plan
+
+Continue only after reviewing the proposed edits and confirming you have a recoverable baseline.
+
+1. Keep the generated `.pkglift/plan.json` from appearing as an untracked change. For a one-off test, add only that file to the repository-local Git exclude; for a shared policy, add it to `.gitignore` and commit the policy change. See [Testing PkgLift on a Real Project](Documentation/RealWorldTesting.md) for the safe commands and review flow.
+2. Confirm that `git status --short` is empty, then run `pkglift migrate --apply`.
+3. If pods remain, run `pod install` to refresh CocoaPods integration. Inspect `git status --short` and the complete diff.
+4. Run `pkglift verify` and repeat the baseline build. For a build through PkgLift, add `--build --scheme <scheme>`.
 
 PkgLift deliberately refuses `--apply` when Git reports a dirty worktree. Do not bypass that safeguard to work around the generated plan file.
 

@@ -30,8 +30,10 @@ body:
         - Installation or registry validation
         - Baseline build
         - Analysis
+        - Plan preview (1.1.0 source build)
         - Plan review
         - Dry run (no apply)
+        - Static edit check (1.1.0 source build)
     validations:
       required: true
 
@@ -55,11 +57,11 @@ body:
   - type: dropdown
     id: dry_run_unchanged
     attributes:
-      label: Did tracked project content remain unchanged after dry run?
+      label: Did tracked project content remain unchanged during the read-only steps you tried?
       options:
         - Yes — tracked project content stayed unchanged
         - No — tracked project content changed
         - Unknown — I could not verify
-        - Not reached — dry run was not completed
+        - Not reached — no read-only step was completed
     validations:
       required: true

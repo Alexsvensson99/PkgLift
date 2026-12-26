@@ -17,6 +17,39 @@ Do not register a runner. An absent rule, other reviewer, bypass or empty
 comment fails verification. GitHub settings and live review delivery must be
 rehearsed separately before relying on this change.
 
+## Physical consumer acceptance for 1.1.0
+
+For this release, use a physical Apple Silicon Mac running Sonoma for the
+offline observation below. Also qualify a consumer build on physical
+Sonoma before owner approval. A guest rehearsal, hosted macOS 15 build or
+green Ubuntu verifier cannot satisfy that separate requirement. The
+runtime receipt explicitly records `consumerBuildTested: false`.
+
+Use a separate, clean consumer workspace and an approved compatible Xcode
+and CocoaPods toolchain. Keep the offline runtime environment isolated.
+From the reviewed checkout at M, verify the extracted executable and its
+adjacent registry bundle against the package hashes, retain quarantine and
+use only that executable. Set `SIGNED_BIN` to its absolute path and
+`OUTPUT` to a new absolute directory outside the checkout with an existing
+parent. Run the disposable repository fixture separately from the runtime
+observation, with access to the pinned dependencies.
+
+```sh
+python3 -B Scripts/run-partial-migration-pilot.py \
+  --case PartialMixed --output "$OUTPUT" --pkglift "$SIGNED_BIN" \
+  --check-edits --jobs 2
+```
+
+Record the physical host check, OS build, CPU, Xcode, CocoaPods, M, run,
+attempt and package hashes. Confirm the resulting `report/summary.json`
+and logs meet the [signed PartialMixed criteria](Distribution.md#110-decision-order).
+Require SDWebImage linked exactly once, KeychainAccess retained in CocoaPods
+and successful baseline and fresh migrated builds. Recheck the executable
+and bundle hashes. Preserve this local record separately from the canonical
+review line. A failed build, mismatched package or missing physical evidence
+blocks approval. Prepare the host before packaging so both deadlines below
+can be met.
+
 ## Observe the signed package
 
 1. Start only from the reviewed `Release` workflow on `main` in
@@ -27,8 +60,8 @@ rehearsed separately before relying on this change.
    Extract the outer Actions ZIP. Keep the tarball intact. Check the sidecar
    SHA-256 and record the corresponding binary SHA-256 and stable CLI version
    from the reviewed package. Never rebuild, re-sign or strip quarantine.
-2. Boot a clean, offline Sonoma Apple Silicon guest or use a trusted,
-   isolated Sonoma Mac with Python 3.9+ and Git. Check `sw_vers` and
+2. Use a clean, isolated offline Sonoma Apple Silicon Mac with Python 3.9+
+   and Git. For 1.1.0, use guests only for rehearsal. Check `sw_vers` and
    `uname -m`. Transfer only the exact tarball, the three scripts
    `Scripts/sonoma-evidence.py`, `Scripts/verify-candidate-runtime.py`,
    `Scripts/verify-runtime-environment.py` and the tracked
@@ -45,8 +78,8 @@ rehearsed separately before relying on this change.
 ```
 
 3. Stop on any error. Export only `summary.json`, `structural-verification.json`
-   and `review.txt` to the operator. Shut down the disposable guest and
-   confirm it has stopped. Inspect all command results, observed 14.x version,
+   and `review.txt` to the operator. If rehearsing in a disposable guest, shut it down
+   and confirm it has stopped. Inspect all command results, observed 14.x version,
    23-series build, CPU, quarantine, Developer ID Application verification,
    registry validation, analysis, plan, dry run, apply, changed files and
    structural report. Check both package hashes and compare the SHA-256 of
@@ -56,13 +89,14 @@ rehearsed separately before relying on this change.
    the SDWebImage repository, target product linkage, CocoaPods integration
    removal and removal of the migrated pod. Never approve preliminary, historical, ad-hoc
    or partially completed runs.
-4. The authorized owner may attest only after verifying this evidence.
+4. The authorized owner may attest only after verifying this evidence
+   and the separate physical consumer record for 1.1.0.
    In the same run's [deployment review](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/review-deployments)
    select only `sonoma-runtime`, paste the exact single line of `review.txt`
    as the approval comment, without the final newline, and approve.
    Treat the entire comment as public. It contains no credentials.
    Finish within 90 minutes of packaging and within the manifest workflow's
-   existing 9,000-second overall wait. Keep the guest clock synchronized.
+   existing 9,000-second overall wait. Keep the Sonoma clock synchronized.
 
 ## What passes
 
@@ -74,7 +108,7 @@ the same-run archive and executable without running them. The canonical
 receipt binds M, run, attempt, version, both hashes, verifier and fixture
 bytes, OS, CPU, observation time and the complete expected summary digest.
 It reconstructs the exact passed summary and stores it alongside provenance.
-Acceptance depends on the owner's honest observation of the isolated guest.
+Acceptance depends on the owner's observation of the isolated Sonoma host.
 This is a manual attestation. It provides no independent hardware attestation.
 
 A review from another attempt cannot be reused. Start a fresh reviewed
@@ -89,7 +123,8 @@ Run `python3 -m unittest discover -s Tests/ReleaseManifestTests` for the
 offline contract tests. The partial migration pilot also runs
 `pkglift plan --preview` with an existing plan before checking edits.
 It checks the proposed and retained dependencies, the project tree and
-whether the saved plan was rewritten. These checks use the source build.
+whether the saved plan was rewritten. Source CI and the signed PartialMixed job both request these checks.
+Only the latter uses the staged distribution executable.
 
 For a future signed run, keep the original package, review and job records.
 The manifest job downloads the selected evidence ZIP and requires exactly

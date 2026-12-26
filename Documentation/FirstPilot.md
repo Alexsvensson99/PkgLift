@@ -35,7 +35,7 @@ pkglift analyze --path .
 
 Confirm that Git status is empty and analysis found the intended project, targets, and direct dependencies. Stop and record any error or unexpected selection.
 
-If you built an unreleased version from source, `pkglift plan --preview --path .`
+If you built the unreleased 1.1.0 version from source, `pkglift plan --preview --path .`
 shows the proposed changes and non-automatic dependencies in the terminal.
 It neither writes a plan nor checks an existing saved plan. The preview is
 not available in the published 1.0.1 binary and does not replace the next step.
@@ -88,5 +88,5 @@ PkgLift version:
 Where did you stop?:
 Direct dependency counts: AUTO __ / REVIEW __ / BLOCKED __ / UNKNOWN __
 What happened? (redacted; say if you only ran the repository fixture):
-Did tracked project content remain unchanged after dry run? Yes / No / Unknown / Not reached
+Did tracked project content remain unchanged during the read-only steps you tried? Yes / No / Unknown / Not reached
 ```

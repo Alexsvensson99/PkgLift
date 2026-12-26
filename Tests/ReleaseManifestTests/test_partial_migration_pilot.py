@@ -210,6 +210,60 @@ class PreviewGuardTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "preview rewrote the saved plan"):
             self.check(case, self.report(case), lambda: copy_path.replace(self.plan))
 
+    def test_edit_check_rejects_wrong_links_exclusions_and_consumer_writes(self):
+        case = pilot.CASES["PartialMixed"]
+        good = ("Static edit check passed. No files were written.\n"
+                "- SDWebImage → PkgLiftMixedFixture (SDWebImage)\n- KeychainAccess [BLOCKED]\n")
+
+        def check(report, mutate=None):
+            def run(label, command):
+                self.assertEqual(command, ["pkglift", "migrate", "--no-color", "--check-edits"])
+                if mutate:
+                    mutate()
+                self.log.write_text(report)
+                return self.log
+
+            pilot.check_edits(run, "pkglift", ["--no-color"], self.root, case, pilot.shared.tree_state(self.root))
+
+        check(good)
+        for report in (good.replace("PkgLiftMixedFixture", "WrongTarget"),
+                       good.replace("[BLOCKED]", "[AUTO]"), good + "- Unexpected [BLOCKED]\n",
+                       good + "- SDWebImage → WrongTarget (SDWebImage)\n",
+                       good.replace("Static edit check passed.", "No success.")):
+            with self.subTest(report=report), self.assertRaisesRegex(RuntimeError, "Static edit check"):
+                check(report)
+        replacement = self.root.parent / "replacement"
+        shutil.copyfile(self.plan, replacement)
+        with self.assertRaisesRegex(RuntimeError, "rewrote the saved plan"):
+            check(good, lambda: replacement.replace(self.plan))
+        with self.assertRaisesRegex(RuntimeError, "mutated consumer"):
+            check(good, lambda: (self.root / "Podfile").write_text("changed"))
+
+
+class StagedCandidateTests(unittest.TestCase):
+    def test_requires_exact_staged_identity_attempt_and_both_observations(self):
+        binary = Path(sys.executable).resolve()
+        sha = pilot.shared.digest(binary)
+        summary = {"case": "PartialMixed", "sourceCommit": "a" * 40, "binarySHA256": sha,
+                   "planPreviewUnchanged": True, "staticEditCheckUnchanged": True}
+        env = {"PKGLIFT_RELEASE_ACCEPTANCE_BIN": str(binary), "PKGLIFT_BINARY_SHA256": sha,
+               "PKGLIFT_RELEASE_ACCEPTANCE_ROOT": str(binary.parent),
+               "PKGLIFT_ARTIFACT_SOURCE_SHA": "a" * 40, "GITHUB_SHA": "a" * 40,
+               "PKGLIFT_ARTIFACT_RUN_ID": "123", "GITHUB_RUN_ID": "123",
+               "PKGLIFT_ARTIFACT_RUN_ATTEMPT": "2", "GITHUB_RUN_ATTEMPT": "2"}
+        pilot.check_staged_candidate(binary, summary, env, require_reports=True)
+        for key in ("case", "sourceCommit", "binarySHA256", "planPreviewUnchanged", "staticEditCheckUnchanged"):
+            with self.subTest(field=key), self.assertRaises(RuntimeError):
+                pilot.check_staged_candidate(binary, {**summary, key: 1}, env, require_reports=True)
+        for key in ("PKGLIFT_RELEASE_ACCEPTANCE_BIN", "PKGLIFT_BINARY_SHA256",
+                    "PKGLIFT_ARTIFACT_SOURCE_SHA", "GITHUB_RUN_ATTEMPT", "GITHUB_RUN_ID"):
+            with self.subTest(field=key), self.assertRaises(RuntimeError):
+                pilot.check_staged_candidate(binary, summary, {**env, key: "999"}, require_reports=False)
+        incomplete = {key: value for key, value in summary.items() if not key.endswith("Unchanged")}
+        pilot.check_staged_candidate(binary, incomplete, env, require_reports=False)
+        with self.assertRaisesRegex(RuntimeError, "both read-only checks"):
+            pilot.check_staged_candidate(binary, incomplete, env, require_reports=True)
+
 
 class LockGuardsTests(unittest.TestCase):
     @staticmethod

@@ -353,6 +353,7 @@ jobs:
           --case PartialMixed
           --output "$RUNNER_TEMP/pkglift-release-partial"
           --pkglift "$PKGLIFT_RELEASE_ACCEPTANCE_BIN"
+          --check-edits
           --jobs 2
 
       - name: Accept Signed Candidate Conservative Refusal
