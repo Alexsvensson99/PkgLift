@@ -124,12 +124,6 @@ class ReleaseWorkflowAcceptanceTests(unittest.TestCase):
             {"PKGLIFT_BIN": "${{ env.PKGLIFT_RELEASE_ACCEPTANCE_BIN }}"},
         )
 
-        partial = self.step("Accept Signed Candidate Partial Migration", self.acceptance_steps)["run"]
-        self.assertIn("Scripts/run-partial-migration-pilot.py", partial)
-        self.assertIn("--case PartialMixed", partial)
-        self.assertIn('--pkglift "$PKGLIFT_RELEASE_ACCEPTANCE_BIN"', partial)
-        self.assertIn("--jobs 2", partial)
-
         refusal = self.step("Accept Signed Candidate Conservative Refusal", self.acceptance_steps)["run"]
         self.assertIn("Scripts/run-real-project-refusal.py", refusal)
         refusal_arguments = shlex.split(refusal)
@@ -138,6 +132,24 @@ class ReleaseWorkflowAcceptanceTests(unittest.TestCase):
         self.assertIn(refusal_case, refusal_cases)
         self.assertEqual(refusal_cases[refusal_case], "hammerspoon")
         self.assertIn('--pkglift "$PKGLIFT_RELEASE_ACCEPTANCE_BIN"', refusal)
+
+    def test_signed_partial_migration_requires_both_read_only_checks_on_staged_binary(self) -> None:
+        # The runner's --check-edits enables plan --preview as well as migrate --check-edits.
+        # A skipped job or step can otherwise appear successful without testing the candidate.
+        self.assertNotIn("if", self.acceptance)
+        self.assertNotIn("continue-on-error", self.acceptance)
+        name = "Accept Signed Candidate Partial Migration"
+        self.assertEqual(self.step(name, self.acceptance_steps), {
+            "name": name,
+            "run": (
+                'python3 Scripts/run-partial-migration-pilot.py --case PartialMixed '
+                '--output "$RUNNER_TEMP/pkglift-release-partial" '
+                '--pkglift "$PKGLIFT_RELEASE_ACCEPTANCE_BIN" --check-edits --jobs 2'
+            ),
+        })
+        stage = self.step("Stage Exact Signed Candidate for Workflow Acceptance", self.acceptance_steps)
+        self.assertNotIn("if", stage)
+        self.assertIn('echo "PKGLIFT_RELEASE_ACCEPTANCE_BIN=$binary_path"', stage["run"])
 
     def test_acceptance_evidence_is_separate_from_public_distribution_input(self) -> None:
         acceptance = self.step(
@@ -159,7 +171,12 @@ class ReleaseWorkflowAcceptanceTests(unittest.TestCase):
 
     def test_macos14_runtime_uses_same_run_exact_candidate_outputs(self) -> None:
         self.assertEqual(self.runtime["needs"], "package")
-        self.assertEqual(self.runtime["runs-on"], "macos-14")
+        self.assertEqual(self.runtime["runs-on"], "ubuntu-24.04")
+        self.assertEqual(self.runtime["environment"], "sonoma-runtime")
+        self.assertEqual(self.runtime["permissions"], {"actions": "read", "contents": "read"})
+        self.assertNotIn("continue-on-error", self.runtime)
+        self.assertNotIn("secrets.", json.dumps(self.runtime))
+        self.assertEqual(self.acceptance["runs-on"], "macos-15")
         self.assertEqual(self.runtime["timeout-minutes"], 15)
         self.assertNotIn("if", self.runtime)
         for step in self.runtime["steps"]:
@@ -185,21 +202,27 @@ class ReleaseWorkflowAcceptanceTests(unittest.TestCase):
         self.assertEqual(
             download["with"]["name"], "pkglift-macos-arm64-${{ github.sha }}"
         )
-        runtime = next(
-            step
-            for step in self.runtime["steps"]
-            if step.get("name") == "Accept Signed Candidate on Observed macOS 14 Host"
-        )["run"]
-        for binding in (
-            '--archive-sha256 "${{ needs.package.outputs.archive_sha256 }}"',
-            '--binary-sha256 "${{ needs.package.outputs.binary_sha256 }}"',
-            '--source-commit "${{ github.sha }}"',
-            '--version "${{ needs.package.outputs.version }}"',
-            "--required-macos-major 14",
-            "--fixture Fixtures/MixedLanguageSDWebImage",
-        ):
-            with self.subTest(binding=binding):
-                self.assertIn(binding, runtime)
+        check = self.step("Verify protected review and exact signed bytes", self.runtime["steps"])
+        self.assertEqual(check["env"], {
+            "GITHUB_TOKEN": "${{ github.token }}",
+            "ARCHIVE_SHA256": "${{ needs.package.outputs.archive_sha256 }}",
+            "BINARY_SHA256": "${{ needs.package.outputs.binary_sha256 }}",
+            "VERSION": "${{ needs.package.outputs.version }}",
+        })
+        self.assertEqual(shlex.split(check["run"]), [
+            "python3", "-I", "-B", "Scripts/sonoma-evidence.py", "verify",
+            "--archive", "$RUNNER_TEMP/pkglift-release-runtime-input/pkglift-macos-arm64.tar.gz",
+            "--archive-sha256", "$ARCHIVE_SHA256", "--binary-sha256", "$BINARY_SHA256",
+            "--source-commit", "$GITHUB_SHA", "--version", "$VERSION",
+            "--run-id", "$GITHUB_RUN_ID", "--attempt", "$GITHUB_RUN_ATTEMPT",
+            "--output-dir", "$RUNNER_TEMP/pkglift-release-runtime-evidence",
+        ])
+        for step in self.runtime["steps"]:
+            self.assertNotIn("if", step)
+        upload = self.step("Upload macOS 14 Runtime Evidence", self.runtime["steps"])
+        self.assertEqual(upload["with"]["name"],
+                         "pkglift-release-runtime-macos14-${{ github.sha }}-attempt-${{ github.run_attempt }}")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
 
 
 if __name__ == "__main__":

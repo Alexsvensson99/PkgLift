@@ -45,8 +45,8 @@ only where listed below. `--path` defaults to the working directory.
 | Command | Additional inputs and defaults | Stable effect/output boundary |
 |---|---|---|
 | `analyze` | `--portable-json`; `--fail-on blocked\|unresolved\|non-auto` (off by default) | No migration writes or saved plan. `--json`/`--portable-json` produce one complete analysis document; they are mutually exclusive. A matching failure policy returns 1 after output, considers direct dependencies only, and never performs migration. |
-| `plan` | `--portable-json` | Always writes the full executable `.pkglift/plan.json`. `--json` emits that plan; `--portable-json` emits only a redacted review copy to stdout. Both flags together are invalid. Planning does not apply project changes. |
-| `migrate` | `--apply` (false), `--allow-dirty` (false) | Default is a dry run. Apply executes only validated AUTO actions. `--allow-dirty` bypasses only the Git dirty-tree check, never recovery or evidence validation. Output is human-readable even if the shared `--json` flag is parsed. |
+| `plan` | `--portable-json`; `--preview` (unreleased) | Normally writes the full executable `.pkglift/plan.json`. `--json` emits that plan; `--portable-json` emits only a redacted review copy to stdout. `--preview` prints a fresh human-readable preview without creating, changing, or validating a saved plan. The three output modes are mutually exclusive. Planning does not apply project changes. |
+| `migrate` | `--apply` (false), `--allow-dirty` (false), `--check-edits` (unreleased) | Default is a dry run. The optional edit check rehearses the Podfile and Xcode edits in memory and rejects `--apply`, `--allow-dirty` and `--json`. Apply executes only validated AUTO actions. `--allow-dirty` bypasses only the Git dirty-tree check, never recovery or evidence validation. Output is human-readable even if the shared `--json` flag is parsed. |
 | `verify` | `--build` (false), `--scheme`, `--configuration`, `--destination`, `--sdk`, `--derived-data-path` | Structural checks always run. Build requires an explicit scheme; build-only settings without `--build` are refused. `--json` emits a verification document, including failed checks before its failure exit. Options are process arguments, not shell code. |
 | `diagnostics` | Required `--output`; `--overwrite` (false) | Writes a minimized JSON report to the selected file; the shared `--json` flag does not select JSON stdout. Relative output is based on the working directory. A valid partial report can have success exit status; inspect its status/failures. Report writing failure is an error. |
 | `registry validate` | Common options; registry discovery/configuration uses `--path` | Validates source/local/configured or bundled mappings and emits text. `--json`, `--project` and `--workspace` do not add a JSON format or a project-verification mode. |
@@ -118,7 +118,7 @@ that profile's own canonicalization and digest rules.
 ## Reading a plan versus executing it
 
 `MigrationPlan.schemaVersion` and the producer's `pkgLiftVersion` are separate.
-For a plan containing executable AUTO entries, both dry run and apply require
+For a plan containing executable AUTO entries, dry run, the optional edit check and apply require
 the supported schema and **exact equality** with the running PkgLift version,
 including patch versions. Thus a 1.0.0 plan must be regenerated before execution
 by 1.0.1. Schema 1 remaining readable does not override this requirement.
@@ -130,7 +130,7 @@ upgrading; do not edit the saved version, classification or actions to force acc
 
 Current CLI behavior returns a mutation-free no-op when no non-empty AUTO entry
 exists, before executable-plan schema/version preflight. This is not acceptance
-of an incompatible executable plan. Apply still checks the recovery marker first.
+of an incompatible executable plan. Apply and the edit check still check the recovery marker first.
 Unknown enum/action values may fail decoding even before the no-op decision.
 
 Supported older report decoding is therefore distinct from forward decoding of

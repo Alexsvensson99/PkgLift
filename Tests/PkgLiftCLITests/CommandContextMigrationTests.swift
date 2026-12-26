@@ -87,6 +87,177 @@ final class CommandContextMigrationTests: XCTestCase {
         try await verify.run()
     }
 
+    func testEditCheckKeepsFilesAndPlanUnchanged() async throws {
+        let fixture = try makeFixture(
+            podfile: "target 'App' do\n  pod 'Alamofire'\n  pod 'UnmappedPod'\nend\n",
+            lockfile: "PODS:\n  - Alamofire (5.0.0)\n  - UnmappedPod (1.0.0)\nDEPENDENCIES:\n  - Alamofire\n  - UnmappedPod\n",
+            targetNames: ["App"]
+        )
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let args = ["--path", fixture.root.path, "--project", fixture.project.path]
+        var plan = try PlanCommand.parse(args)
+        try await plan.run()
+
+        let state = fixture.root.appendingPathComponent(".pkglift")
+        let files = [
+            fixture.root.appendingPathComponent("Podfile"),
+            fixture.root.appendingPathComponent("Podfile.lock"),
+            fixture.project.appendingPathComponent("project.pbxproj"),
+            state.appendingPathComponent("plan.json"),
+        ]
+        let before = try files.map { try Data(contentsOf: $0) }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let saved = try decoder.decode(MigrationPlan.self, from: try Data(contentsOf: files[3]))
+        XCTAssertEqual(saved.autoEntries.map(\.podName), ["Alamofire"])
+        XCTAssertEqual(saved.unknownEntries.map(\.podName), ["UnmappedPod"])
+
+        var command = try MigrateCommand.parse(args + ["--check-edits"])
+        try await command.run()
+
+        XCTAssertEqual(try files.map { try Data(contentsOf: $0) }, before)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: state.path), ["plan.json"])
+    }
+
+    func testProductPlatformFiltersAreCheckedBeforeAnyMigrationWrite() async throws {
+        let ios = "iphoneos iphonesimulator"
+        let cases: [(single: String?, multiple: [String]?, platforms: String, allowed: Bool)] = [
+            ("tvos", nil, ios, false),
+            (nil, ["tvos"], ios, false),
+            ("ios", nil, ios + " appletvos", false),
+            ("ios", nil, ios, true),
+            (nil, ["tvos", "ios"], ios, true),
+            (nil, nil, ios, true),
+        ]
+        for (single, multiple, platforms, allowed) in cases {
+            let fixture = try makeFixture(
+                podfile: "target 'App' do\n  pod 'KeychainAccess'\n  pod 'UnmappedPod'\nend\n",
+                lockfile: "PODS:\n  - KeychainAccess (4.2.2)\n  - UnmappedPod (1.0)\nDEPENDENCIES:\n  - KeychainAccess\n  - UnmappedPod\n",
+                targetNames: ["App"]
+            )
+            defer { try? FileManager.default.removeItem(at: fixture.root) }
+            let repo = "https://github.com/kishikawakatsumi/KeychainAccess"
+            let editor = XcodeProjectEditor()
+            try editor.addSwiftPMPackage(repositoryURL: repo, requirement: .exact("4.2.2"), to: fixture.project.path)
+            try editor.linkSwiftPMProduct(productName: "KeychainAccess", toTarget: "App", repositoryURL: repo, in: fixture.project.path)
+            let project = try XcodeProj(pathString: fixture.project.path)
+            let target = try XCTUnwrap(project.pbxproj.nativeTargets.first)
+            let configuration = try XCTUnwrap(target.buildConfigurationList?.buildConfigurations.first)
+            configuration.buildSettings = [
+                "SDKROOT": "iphoneos", "IPHONEOS_DEPLOYMENT_TARGET": "15.0", "SUPPORTED_PLATFORMS": .string(platforms),
+            ]
+            let phase = try XCTUnwrap(try target.frameworksBuildPhase())
+            let file = try XCTUnwrap(phase.files?.first)
+            file.platformFilter = single
+            file.platformFilters = multiple
+            try project.writePBXProj(path: Path(fixture.project.path), override: true, outputSettings: PBXOutputSettings())
+
+            let args = ["--path", fixture.root.path, "--project", fixture.project.path]
+            var plan = try PlanCommand.parse(args)
+            try await plan.run()
+            let state = fixture.root.appendingPathComponent(".pkglift")
+            let podfile = fixture.root.appendingPathComponent("Podfile")
+            let saved = state.appendingPathComponent("plan.json")
+            let files = [
+                podfile, fixture.root.appendingPathComponent("Podfile.lock"),
+                fixture.project.appendingPathComponent("project.pbxproj"), saved,
+            ]
+            let before = try files.map { try Data(contentsOf: $0) }
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let decoded = try decoder.decode(MigrationPlan.self, from: Data(contentsOf: saved))
+            XCTAssertEqual(decoded.autoEntries.map(\.podName), ["KeychainAccess"])
+            var check = try MigrateCommand.parse(args + ["--check-edits"])
+            if allowed {
+                try await check.run()
+                XCTAssertEqual(try files.map { try Data(contentsOf: $0) }, before)
+                XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: state.path), ["plan.json"])
+                try runApplyInFreshXCTestProcess(args + ["--apply"])
+                XCTAssertEqual(try String(contentsOf: podfile, encoding: .utf8), "target 'App' do\n  pod 'UnmappedPod'\nend\n")
+                var verify = try VerifyCommand.parse(args)
+                try await verify.run()
+                continue
+            }
+            let context = try await CommandContext.load(from: CommonOptions.parse(args))
+            let prepared = try MigrationPlanPreflight().prepare(
+                plan: decoded,
+                currentPlan: context.buildMigrationPlan(),
+                availableTargetInfos: try XCTUnwrap(context.xcodeAnalysis?.projectInfo.targets)
+            )
+            do {
+                try await check.run()
+                XCTFail("A platform filter must cover the entire target")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("platform"), error.localizedDescription)
+            }
+            XCTAssertEqual(try files.map { try Data(contentsOf: $0) }, before)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: state.path), ["plan.json"])
+
+            var stages: [MigrationStage] = []
+            XCTAssertThrowsError(try MigrationEngine().execute(
+                prepared: prepared, podfileURL: podfile, projectPath: fixture.project.path,
+                backupDir: state.appendingPathComponent("backup"), checkpoint: { stages.append($0) }
+            )) { error in
+                XCTAssertTrue(error.localizedDescription.contains("platform"), error.localizedDescription)
+            }
+            XCTAssertTrue(stages.isEmpty)
+            XCTAssertEqual(try files.map { try Data(contentsOf: $0) }, before)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: state.path), ["plan.json"])
+        }
+    }
+
+    func testEditCheckRejectsStalePlansWithoutWriting() async throws {
+        let fixture = try makeFixture(
+            podfile: "target 'App' do\n  pod 'Alamofire'\nend\n",
+            lockfile: "PODS:\n  - Alamofire (5.0.0)\nDEPENDENCIES:\n  - Alamofire\n",
+            targetNames: ["App"]
+        )
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let args = ["--path", fixture.root.path, "--project", fixture.project.path]
+        var plan = try PlanCommand.parse(args)
+        try await plan.run()
+
+        let state = fixture.root.appendingPathComponent(".pkglift")
+        let saved = state.appendingPathComponent("plan.json")
+        let planBefore = try Data(contentsOf: saved)
+        let lockfile = fixture.root.appendingPathComponent("Podfile.lock")
+        let latest = Data("PODS:\n  - Alamofire (5.1.0)\nDEPENDENCIES:\n  - Alamofire\n".utf8)
+        try latest.write(to: lockfile)
+        var command = try MigrateCommand.parse(args + ["--check-edits"])
+        do {
+            try await command.run()
+            XCTFail("Expected stale plan refusal")
+        } catch {
+            XCTAssertEqual(error as? MigrationPlanPreflightError, .staleAutoEntry(dependency: "Alamofire"))
+        }
+        XCTAssertEqual(try Data(contentsOf: saved), planBefore)
+        XCTAssertEqual(try Data(contentsOf: lockfile), latest)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: state.path), ["plan.json"])
+    }
+
+    func testEditCheckRejectsDifferentProjectWithIdenticalTargetNames() async throws {
+        let fixture = try makeFixture(
+            podfile: "target 'App' do\n  pod 'Alamofire'\nend\n",
+            lockfile: "PODS:\n  - Alamofire (5.0.0)\nDEPENDENCIES:\n  - Alamofire\n",
+            targetNames: ["App"]
+        )
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        var plan = try PlanCommand.parse(["--path", fixture.root.path, "--project", fixture.project.path])
+        try await plan.run()
+
+        let other = fixture.root.appendingPathComponent("Other.xcodeproj")
+        try FileManager.default.copyItem(at: fixture.project, to: other)
+        var command = try MigrateCommand.parse(["--path", fixture.root.path, "--project", other.path, "--check-edits"])
+        do {
+            try await command.run()
+            XCTFail("Expected a project-selection refusal")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Regenerate the plan for this project"), "\(error)")
+        }
+        let state = fixture.root.appendingPathComponent(".pkglift")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: state.path), ["plan.json"])
+    }
+
     func testPortablePlanOutputRetainsFullExecutableSavedPlan() async throws {
         let fixture = try makeFixture(
             podfile: "target 'App' do\n  pod 'Alamofire'\nend\n",
@@ -117,6 +288,50 @@ final class CommandContextMigrationTests: XCTestCase {
 
         var dryRun = try MigrateCommand.parse(arguments)
         try await dryRun.run()
+    }
+
+    func testApplyStopsBeforeWritesWhenSubmoduleMetadataIsBroken() async throws {
+        let fixture = try makeFixture(
+            podfile: "target 'App' do\n  pod 'Alamofire'\nend\n",
+            lockfile: "PODS:\n  - Alamofire (5.0.0)\nDEPENDENCIES:\n  - Alamofire\n",
+            targetNames: ["App"]
+        )
+        let root = fixture.root
+        defer { try? FileManager.default.removeItem(at: root) }
+        let args = ["--path", root.path, "--project", fixture.project.path]
+        var plan = try PlanCommand.parse(args)
+        try await plan.run()
+
+        try runGit(["init", "--quiet"], in: root)
+        try runGit(["add", "--", "Podfile"], in: root)
+        try runGit([
+            "-c", "user.name=PkgLift Tests", "-c", "user.email=pkglift-tests@example.invalid",
+            "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "Fixture",
+        ], in: root)
+        let head = try ProcessRunner().run(
+            executable: "/usr/bin/git", arguments: ["-C", root.path, "rev-parse", "HEAD"]
+        )
+        XCTAssertTrue(head.succeeded)
+        try runGit(["update-index", "--add", "--cacheinfo", "160000,\(head.trimmedStdout),Vendor"], in: root)
+        try runGit(["config", "--local", "submodule.Vendor.ignore", "all"], in: root)
+        let vendor = root.appendingPathComponent("Vendor")
+        try FileManager.default.createDirectory(at: vendor, withIntermediateDirectories: false)
+        try Data("gitdir: ../.git/modules/missing\n".utf8).write(to: vendor.appendingPathComponent(".git"))
+
+        let files = [
+            root.appendingPathComponent("Podfile"), root.appendingPathComponent(".pkglift/plan.json"),
+            fixture.project.appendingPathComponent("project.pbxproj"),
+        ]
+        let before = try files.map { try Data(contentsOf: $0) }
+        var apply = try MigrateCommand.parse(args + ["--apply"])
+        do {
+            try await apply.run()
+            XCTFail("An indeterminate Git status must stop apply")
+        } catch GitSafetyError.statusFailed {
+            // Expected even when Git is configured to hide changes under Vendor.
+        }
+        XCTAssertEqual(try files.map { try Data(contentsOf: $0) }, before)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(".pkglift/backup").path))
     }
 
     func testDirtyGitProjectRefusesBeforeMutationAndAllowDirtyOverrides() async throws {

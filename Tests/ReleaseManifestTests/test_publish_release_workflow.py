@@ -131,6 +131,33 @@ class PublicationWorkflowRegressionTests(unittest.TestCase):
             publication_validation,
         )
 
+    def test_workflow_binds_artifacts_before_tagging_and_reads_public_bytes(self):
+        workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
+        package, publish = workflow.split("\n  publish:\n")
+        for field in ("package_id", "evidence_id", "package_sha256", "evidence_sha256", "run_id", "attempt"):
+            self.assertIn("steps.signing_run.outputs." + field + " }}", package)
+        self.assertIn('download_artifact "$PACKAGE_ID" downloaded/distribution.zip', package)
+        self.assertIn('download_artifact "$EVIDENCE_ID" downloaded/evidence.zip', package)
+        self.assertIn("id: distribution\n", package)
+        self.assertLess(package.index("python3 -I -B Scripts/verify-distribution-input.py"),
+                        package.index("Stage Validated Distribution for Publication"))
+        post = publish.split("- name: Verify Published Tag and Assets", 1)[1]
+        pre = publish.split("- name: Recheck Distribution Checksum", 1)[1].split("- name: Atomically Create", 1)[0]
+        for key in ("archive_sha256", "archive_size"):
+            self.assertIn(key + ": " + "${{ steps.distribution.outputs." + key + " }}", package)
+            binding = key.upper() + ": " + "${{ needs.validate-and-package.outputs." + key + " }}"
+            self.assertIn(binding, pre)
+            self.assertIn(binding, post)
+        self.assertIn('cmp - "$archive.sha256"', pre)
+        self.assertIn("sha256sum --check pkglift-macos-arm64.tar.gz.sha256", pre)
+        self.assertIn("id: publication\n        uses: softprops/action-gh-release@", publish)
+        self.assertIn("RELEASE_ID: ${{ steps.publication.outputs.id }}", post)
+        self.assertNotIn("GITHUB_TOKEN", post)
+        self.assertNotIn("github.token", post)
+        self.assertLess(post.index('git rev-list -n 1 "$RELEASE_TAG"'),
+                        post.index("python3 -I -B Scripts/verify-published-assets.py"))
+        self.assertNotIn("GITHUB_STEP_SUMMARY", post)
+
     def test_release_action_uploads_exactly_the_validated_assets(self) -> None:
         publish_job = self.publish_job()
         release_step_start = publish_job.index(

@@ -172,6 +172,7 @@ if pilot_jobs.is_a?(Hash)
     end
     producer_scripts = producer_steps.map { |step| step["run"] if step.is_a?(Hash) }.compact.join("\n")
     ["swift build -j 2", "swift test -j 2", "swift run --skip-build pkglift registry validate",
+     'bash Scripts/run-five-minute-fixture.sh --pkglift "$bin_directory/pkglift" --check-edits',
      "swift build -c release -j 2 --arch arm64"].each do |command|
       unless producer_scripts.lines.count { |line| line.strip == command } == 1
         errors << "#{pilot_workflow_path}: producer must run #{command.inspect} exactly once"
@@ -256,7 +257,7 @@ if pilot_jobs.is_a?(Hash)
       errors << "#{pilot_workflow_path}: partial migrations must use the exact shared artifact download and verifier"
     end
 
-    expected_runner = 'python3 Scripts/run-partial-migration-pilot.py --case "${{ matrix.case }}" --output "$RUNNER_TEMP/pkglift-partial-${{ matrix.case }}" --pkglift "$PKGLIFT_BIN" --jobs 2'
+    expected_runner = 'python3 Scripts/run-partial-migration-pilot.py --case "${{ matrix.case }}" --output "$RUNNER_TEMP/pkglift-partial-${{ matrix.case }}" --pkglift "$PKGLIFT_BIN" --check-edits --jobs 2'
     runner = partial_steps.find { |step| step.is_a?(Hash) && step["name"] == "Verify Partial Migration" }
     unless runner && runner["run"] == expected_runner
       errors << "#{pilot_workflow_path}: partial migrations must execute the exact bounded pilot command"

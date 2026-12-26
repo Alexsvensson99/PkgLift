@@ -26,7 +26,7 @@ MODULES = (
     "PkgLiftVerification",
 )
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-VERSION_RE = re.compile(r'^public let pkgLiftVersion = "([0-9]+\.[0-9]+\.[0-9]+)"$', re.MULTILINE)
+VERSION_RE = re.compile(r'^public let pkgLiftVersion = "([0-9]+\.[0-9]+\.[0-9]+(?:-rc\.(?:0|[1-9][0-9]*))?)"$', re.MULTILINE)
 
 
 class InventoryError(RuntimeError):

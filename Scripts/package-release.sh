@@ -69,7 +69,8 @@ fi
     "$bundle_name"
 )
 
-tar -czf "$output_directory/$archive_name" \
+# Omit macOS AppleDouble metadata so the runtime reader sees only the CLI and registry bundle.
+COPYFILE_DISABLE=1 tar -czf "$output_directory/$archive_name" \
   -C "$staging_directory" \
   pkglift \
   "$bundle_name"

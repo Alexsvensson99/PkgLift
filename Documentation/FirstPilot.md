@@ -10,7 +10,7 @@ If you want to see the complete dry-run path before using your own code, install
 bash Scripts/run-five-minute-fixture.sh
 ```
 
-The script copies the public `Fixtures/PartialSwift` example into a new temporary Git repository. It runs registry validation, analysis, plan generation, and `migrate` without `--apply`, then verifies the plan did not change and Git has no tracked, staged, or unexpected untracked changes. It does not run CocoaPods, `xcodebuild`, a simulator, or any project of yours. The temporary copy is removed after success; add `--keep` to inspect it or `--pkglift /absolute/path/to/pkglift` to select an executable.
+The script copies the public `Fixtures/PartialSwift` example into a new temporary Git repository. It runs registry validation, analysis, plan generation, and `migrate` without `--apply`, then verifies the plan did not change and Git has no tracked, staged, or unexpected untracked changes. It does not run CocoaPods, `xcodebuild`, a simulator, or any project of yours. The temporary copy is removed after success; add `--keep` to inspect it or `--pkglift /absolute/path/to/pkglift` to select an executable. When using an unreleased source build, also pass `--check-edits` to exercise the deeper edit check.
 
 This source-checkout demonstration proves only the bounded fixture behavior. It does not establish that your project, host environment, or dependency set is supported.
 
@@ -33,13 +33,20 @@ git status --short
 pkglift analyze --path .
 ```
 
-Confirm that Git status is empty and analysis found the intended project, targets, and direct dependencies. Stop and record any error or unexpected selection. Then create the plan:
+Confirm that Git status is empty and analysis found the intended project, targets, and direct dependencies. Stop and record any error or unexpected selection.
+
+If you built the unreleased 1.1.0 version from source, `pkglift plan --preview --path .`
+shows the proposed changes and non-automatic dependencies in the terminal.
+It neither writes a plan nor checks an existing saved plan. The preview is
+not available in the published 1.0.1 binary and does not replace the next step.
+
+Create the plan:
 
 ```bash
 pkglift plan --path .
 ```
 
-`plan` writes the full executable `.pkglift/plan.json`; inspect its exact pod/version, proposed SwiftPM package/product, target, classification, and reasons. After reviewing the plan, run the preview and compare Git state:
+`plan` writes the full executable `.pkglift/plan.json`; inspect its exact pod/version, proposed SwiftPM package/product, target, classification, and reasons. After reviewing the plan, run a dry run and compare Git state:
 
 ```bash
 pkglift migrate --path .                 # dry run; do not add --apply
@@ -49,6 +56,18 @@ git status --short
 ```
 
 The generated plan may appear as an untracked change in the final `git status` even though the dry run did not modify tracked project files. Compare the final status with the initial one and account for the generated plan. If `migrate` reports no `AUTO` entries, a no-op is an expected safe result, not a completed migration.
+
+On an unreleased source build, optionally add a deeper check after that dry run:
+
+```bash
+pkglift migrate --check-edits --path .
+```
+
+It verifies the saved plan still matches the selected project, checks the
+proposed Podfile removals, and checks that the package products can be linked
+to the specified targets in the encoded Xcode project. It writes no files and
+does not run CocoaPods, resolve packages, check Git cleanliness, or build.
+An empty AUTO set means there were no edits to check.
 
 If discovery finds multiple Xcode projects, supply `--project` on **each** `analyze`, `plan`, and `migrate` command. For a multi-project workspace, supply both selection options on **each** command, using paths beneath `--path`:
 
@@ -69,5 +88,5 @@ PkgLift version:
 Where did you stop?:
 Direct dependency counts: AUTO __ / REVIEW __ / BLOCKED __ / UNKNOWN __
 What happened? (redacted; say if you only ran the repository fixture):
-Did tracked project content remain unchanged after dry run? Yes / No / Unknown / Not reached
+Did tracked project content remain unchanged during the read-only steps you tried? Yes / No / Unknown / Not reached
 ```

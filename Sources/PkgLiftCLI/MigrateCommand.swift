@@ -21,6 +21,15 @@ struct MigrateCommand: AsyncParsableCommand {
     @Flag(name: .long, help: "Allow running on a dirty git working tree.")
     var allowDirty: Bool = false
 
+    @Flag(help: "Check proposed Podfile and Xcode edits in memory. Does not resolve packages or build.")
+    var checkEdits = false
+
+    mutating func validate() throws {
+        if checkEdits && (apply || allowDirty || common.json) {
+            throw ValidationError("--check-edits cannot be combined with --apply, --allow-dirty, or --json.")
+        }
+    }
+
     mutating func run() async throws {
         try await run(checkpoint: { _ in })
     }
@@ -32,7 +41,7 @@ struct MigrateCommand: AsyncParsableCommand {
         beforeSignalRestore: (MigrationSignals) throws -> Void = { _ in },
         afterSignalRestore: () throws -> Void = {}
     ) async throws {
-        if apply {
+        if apply || checkEdits {
             // Recovery refusal must precede parsing a possibly half-written
             // project, stale plan, empty AUTO list, or --allow-dirty handling.
             let root = URL(fileURLWithPath: common.path).standardizedFileURL.resolvingSymlinksInPath()
@@ -46,7 +55,9 @@ struct MigrateCommand: AsyncParsableCommand {
         let autoEntries = plan.entries.filter { $0.classification == .auto && !$0.podName.isEmpty }
 
         guard !autoEntries.isEmpty else {
-            print("No AUTO entries in plan. Nothing to migrate.")
+            print(checkEdits
+                ? "No AUTO entries in the saved plan. No edits to check."
+                : "No AUTO entries in plan. Nothing to migrate.")
             return
         }
 
@@ -56,6 +67,13 @@ struct MigrateCommand: AsyncParsableCommand {
             currentPlan: context.buildMigrationPlan(),
             availableTargetInfos: availableTargetInfos
         )
+
+        if checkEdits {
+            let input = try migrationInput(context: context, plan: plan)
+            try MigrationEngine().checkEdits(prepared: prepared, podfileURL: input.podfile, projectPath: input.project)
+            print(MigrationEditCheckReport.render(prepared, entries: plan.entries))
+            return
+        }
 
         if !apply {
             print("Dry run mode. Add --apply to execute the migration plan.")
@@ -79,22 +97,15 @@ struct MigrateCommand: AsyncParsableCommand {
                 for file in safety.changedFiles.prefix(20) {
                     print("- \(file)")
                 }
-                print("Use --allow-dirty if you want to proceed anyway.")
+                if safety.changedFiles.contains(".pkglift/plan.json") {
+                    print("If the generated plan is untracked, you can exclude only .pkglift/plan.json in .git/info/exclude. Do not ignore other changes.")
+                }
+                print("Review and commit or stash your changes before rerunning. Use --allow-dirty only if you intend to override this check.")
                 throw MigrateError.unsafeWorkingTree
             }
         }
 
-        let podfileURL = context.discovery.podfilePath.map { URL(fileURLWithPath: $0) }
-        let projectPath = context.resolvedProjectPath
-
-        guard let podfileURL, let projectPath else {
-            throw MigrateError.noProject
-        }
-
-        guard URL(fileURLWithPath: plan.projectPath).standardized.path == URL(fileURLWithPath: projectPath).standardized.path else {
-            throw MigrateError.planProjectMismatch(planned: plan.projectPath, current: projectPath)
-        }
-
+        let input = try migrationInput(context: context, plan: plan)
         let backupDir = URL(fileURLWithPath: context.discovery.rootPath, isDirectory: true)
             .appendingPathComponent(".pkglift/backup")
         let signals = try MigrationSignals()
@@ -103,8 +114,8 @@ struct MigrateCommand: AsyncParsableCommand {
         do {
             try MigrationEngine().execute(
                 prepared: prepared,
-                podfileURL: podfileURL,
-                projectPath: projectPath,
+                podfileURL: input.podfile,
+                projectPath: input.project,
                 backupDir: backupDir,
                 checkCancellation: signals.checkCancellation,
                 checkpoint: checkpoint
@@ -154,6 +165,23 @@ struct MigrateCommand: AsyncParsableCommand {
 
         print("Applied \(autoEntries.count) validated AUTO migration(s).")
         print("Run `pod install` to update the remaining CocoaPods integration, then run `pkglift verify`.")
+    }
+
+    private func migrationInput(
+        context: CommandContext, plan: PkgLiftCore.MigrationPlan
+    ) throws -> (podfile: URL, project: String) {
+        let podfileURL = context.discovery.podfilePath.map { URL(fileURLWithPath: $0) }
+        let projectPath = context.resolvedProjectPath
+
+        guard let podfileURL, let projectPath else {
+            throw MigrateError.noProject
+        }
+
+        guard URL(fileURLWithPath: plan.projectPath).standardized.path == URL(fileURLWithPath: projectPath).standardized.path else {
+            throw MigrateError.planProjectMismatch(planned: plan.projectPath, current: projectPath)
+        }
+
+        return (podfileURL, projectPath)
     }
 
     private func loadPlan(at url: URL) throws -> PkgLiftCore.MigrationPlan {

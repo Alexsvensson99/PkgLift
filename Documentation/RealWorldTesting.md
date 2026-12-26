@@ -73,6 +73,12 @@ pkglift migrate
 
 A dry run should explain the proposed work without modifying tracked project content. Confirm that `git status --short` is empty and that `git diff` contains no changes.
 
+With a current unreleased source build, run `pkglift migrate --check-edits`
+with the same selection arguments to check the proposed Podfile and Xcode
+edits in memory. A pass is not proof of package resolution, build success,
+or write permission. If the check refuses an edit, resolve the reported
+issue and regenerate the plan before attempting apply.
+
 ### 6. Apply only a reviewed plan
 
 ```bash

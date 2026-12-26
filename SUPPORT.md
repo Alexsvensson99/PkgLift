@@ -2,6 +2,19 @@
 
 PkgLift is a maintainer-led open-source project. Support is best effort and has no guaranteed response time. Please choose the narrowest public reporting path that fits the request and remove private project information first.
 
+## Unknown option or stale plan
+
+Run `command -v pkglift` and `pkglift version` in the same shell you used for
+the migration. The 1.0.1 Homebrew and GitHub binaries support `pkglift plan`
+and a dry run with `pkglift migrate`. The [1.1.0 source build](Documentation/ReleaseNotes-1.1.0.md)
+adds `plan --preview` and `migrate --check-edits`. If you have both versions,
+use the same executable and project selection for every step.
+
+After switching versions, regenerate the plan with `pkglift plan`, review
+`.pkglift/plan.json` and repeat the dry run. Never edit the plan's version
+or evidence to make it pass. For a report, include the version, installation
+method and failing step. Keep the plan and raw terminal output private.
+
 ## Choose a path
 
 For a first test, use the [dry-run pilot guide](Documentation/FirstPilot.md) and the [short First Pilot feedback form](https://github.com/Alexsvensson99/PkgLift/issues/new?template=first_pilot_report.yml). Installation problems and safe refusals are useful results too.

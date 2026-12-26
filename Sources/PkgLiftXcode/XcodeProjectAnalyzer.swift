@@ -66,6 +66,14 @@ public struct XcodeProjectAnalyzer: Sendable {
         at path: String,
         containedIn rootPath: String? = nil
     ) throws -> XcodeAnalysisResult {
+        try analyzeProject(at: path, containedIn: rootPath, checking: []).analysis
+    }
+
+    package func analyzeProject(
+        at path: String,
+        containedIn rootPath: String? = nil,
+        checking links: [XcodeProductLink]
+    ) throws -> (analysis: XcodeAnalysisResult, linkChecks: [XcodeProductLink.Status]) {
         let projectURL = URL(fileURLWithPath: path, isDirectory: true)
             .standardized
             .resolvingSymlinksInPath()
@@ -257,13 +265,14 @@ public struct XcodeProjectAnalyzer: Sendable {
             hasPackageResolved: hasPackageResolved
         )
         
-        return XcodeAnalysisResult(
+        let analysis = XcodeAnalysisResult(
             projectInfo: projectInfo,
             swiftPMState: swiftPMState,
             targets: targetInfos,
             hasCocoaPodsIntegration: hasCocoaPodsIntegration,
             hasCarthageIntegration: hasCarthageIntegration
         )
+        return (analysis, links.map { $0.status(in: pbxProject, projectPath: projectPath.string) })
     }
 
     private static func hasCarthageEvidence(in phase: PBXBuildPhase) -> Bool {
@@ -459,6 +468,16 @@ public struct XcodeProjectAnalyzer: Sendable {
         return [profile.completeness.rawValue, profile.headerImports?.rawValue ?? ""] + profile.languages.map(\.rawValue)
     }
 
+    /// Filtered links need a single proven destination family. Use the same
+    /// project-local xcconfig boundary in the editor and the verifier.
+    func platformForFilteredLink(for target: PBXNativeTarget, project: PBXProject, projectPath: String) -> String? {
+        let url = URL(fileURLWithPath: projectPath, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath()
+        return effectiveEnvironment(
+            for: target, project: project, projectPath: Path(url.path),
+            rootURL: url.deletingLastPathComponent(), checkingFilteredLink: true
+        )?.platform
+    }
+
     /// Resolves the platform settings that Xcode applies to every target configuration.
     ///
     /// Xcode applies project configuration settings before target configuration settings.
@@ -469,7 +488,8 @@ public struct XcodeProjectAnalyzer: Sendable {
         for target: PBXNativeTarget,
         project: PBXProject,
         projectPath: Path,
-        rootURL: URL
+        rootURL: URL,
+        checkingFilteredLink: Bool = false
     ) -> TargetEnvironment? {
         guard let targetConfigurations = target.buildConfigurationList?.buildConfigurations,
               !targetConfigurations.isEmpty else {
@@ -477,6 +497,10 @@ public struct XcodeProjectAnalyzer: Sendable {
         }
 
         let projectConfigurations = project.buildConfigurationList?.buildConfigurations ?? []
+        if checkingFilteredLink {
+            guard projectConfigurations.count == targetConfigurations.count,
+                  Set(targetConfigurations.map(\.name)).count == targetConfigurations.count else { return nil }
+        }
         var environments = Set<TargetEnvironment>()
 
         for targetConfiguration in targetConfigurations {
@@ -495,7 +519,8 @@ public struct XcodeProjectAnalyzer: Sendable {
                 targetConfiguration: targetConfiguration,
                 projectConfiguration: projectConfiguration,
                 projectPath: projectPath,
-                rootURL: rootURL
+                rootURL: rootURL,
+                checkingFilteredLink: checkingFilteredLink
             ) else {
                 return nil
             }
@@ -510,20 +535,26 @@ public struct XcodeProjectAnalyzer: Sendable {
         targetConfiguration: XCBuildConfiguration,
         projectConfiguration: XCBuildConfiguration?,
         projectPath: Path,
-        rootURL: URL
+        rootURL: URL,
+        checkingFilteredLink: Bool
     ) -> TargetEnvironment? {
+        let settings = checkingFilteredLink
+            ? Self.relevantEnvironmentSettings.union(["SUPPORTED_PLATFORMS", "SUPPORTS_MACCATALYST"])
+            : Self.relevantEnvironmentSettings
         let projectBaseSettings = projectConfiguration.map {
             baseConfigurationSettings(
                 for: $0,
                 projectPath: projectPath,
-                rootURL: rootURL
+                rootURL: rootURL,
+                settingsOfInterest: settings
             )
         } ?? .known([:])
         let projectSettings = projectConfiguration.map(\.buildSettings) ?? [:]
         let targetBaseSettings = baseConfigurationSettings(
             for: targetConfiguration,
             projectPath: projectPath,
-            rootURL: rootURL
+            rootURL: rootURL,
+            settingsOfInterest: settings
         )
 
         let layers: [BuildSettingsLayer] = [
@@ -548,6 +579,7 @@ public struct XcodeProjectAnalyzer: Sendable {
             }
         }
 
+        var hasConcreteSDK = false
         switch resolve(setting: "SDKROOT", from: layers) {
         case .missing:
             break
@@ -558,11 +590,35 @@ public struct XcodeProjectAnalyzer: Sendable {
                 break
             }
             guard let platform = platform(forSDKRoot: sdkRoot) else { return nil }
+            hasConcreteSDK = true
             resolvedPlatforms.insert(platform)
         }
 
         guard resolvedPlatforms.count == 1, let platform = resolvedPlatforms.first else {
             return nil
+        }
+
+        if checkingFilteredLink {
+            // SDKROOT is a default. SUPPORTED_PLATFORMS can add destinations,
+            // and a deployment target by itself does not restrict them.
+            switch resolve(setting: "SUPPORTED_PLATFORMS", from: layers) {
+            case .missing:
+                guard hasConcreteSDK else { return nil }
+            case .unresolved:
+                return nil
+            case .value(let value):
+                let sdks = value.split(whereSeparator: \.isWhitespace)
+                guard !sdks.isEmpty, sdks.allSatisfy({ self.platform(forSDKRoot: String($0)) == platform }) else {
+                    return nil
+                }
+            }
+            // Catalyst uses a distinct platform environment (ios-macabi).
+            switch resolve(setting: "SUPPORTS_MACCATALYST", from: layers) {
+            case .missing, .value("NO"): break
+            default: return nil
+            }
+            // Different minimum OS versions can still share one platform filter.
+            return TargetEnvironment(platform: platform, deploymentTarget: nil)
         }
 
         return TargetEnvironment(platform: platform, deploymentTarget: deploymentTarget)
@@ -821,7 +877,13 @@ public struct XcodeProjectAnalyzer: Sendable {
                     return .unresolved
                 }
                 guard let setting = settings[name] else { continue }
-                guard case .string(let rawValue) = setting else { return .unresolved }
+                let rawValue: String
+                switch setting {
+                case .string(let value): rawValue = value
+                case .array(let values) where name == "SUPPORTED_PLATFORMS":
+                    rawValue = values.joined(separator: " ")
+                default: return .unresolved
+                }
 
                 let value = normalizedSettingValue(rawValue)
                 if value == "$(inherited)" { continue }

@@ -37,12 +37,22 @@ public struct GitSafetyChecker: Sendable {
     
     public func check(directory: URL) throws -> GitSafetyResult {
         let executable = "/usr/bin/git"
-        let args = ["-C", directory.path, "status", "--porcelain"]
+        // Observe untracked files even if the user's Git configuration hides
+        // them, without the optional index refresh performed by git status.
+        let args = [
+            "-C", directory.path, "--no-optional-locks", "status",
+            "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none",
+        ]
 
-        let result = try processRunner.run(executable: executable, arguments: args)
+        let result = try processRunner.run(
+            executable: executable, arguments: args,
+            environment: ["LC_ALL": "C", "LANGUAGE": "C"]
+        )
         if result.exitCode != 0 {
             let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            if result.exitCode == 128 && detail.lowercased().contains("not a git repository") {
+            // A broken submodule can also return 128 with "not a git repository: <path>".
+            // Only allow Git's standalone discovery failure for a non-repository.
+            if result.exitCode == 128 && result.stdout.isEmpty && Self.isDiscoveryFailure(detail) {
                 return GitSafetyResult(isRepository: false, isClean: true, changedFiles: [])
             }
             throw GitSafetyError.statusFailed(detail.isEmpty ? "git status exited with code \(result.exitCode)" : detail)
@@ -60,5 +70,17 @@ public struct GitSafetyChecker: Sendable {
             }
             return GitSafetyResult(isRepository: true, isClean: false, changedFiles: changedFiles)
         }
+    }
+
+    private static func isDiscoveryFailure(_ detail: String) -> Bool {
+        if detail == "fatal: not a git repository (or any of the parent directories): .git" {
+            return true
+        }
+        // Git stops at a mount point when the project is on an external volume.
+        let lines = detail.components(separatedBy: "\n")
+        return lines.count == 2
+            && lines[0].hasPrefix("fatal: not a git repository (or any parent up to mount point /")
+            && lines[0].hasSuffix(")")
+            && lines[1] == "Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set)."
     }
 }

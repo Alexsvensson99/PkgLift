@@ -137,6 +137,134 @@ class PlanGuardsTests(unittest.TestCase):
             pilot.check_plan(self.analysis, self.plan, self.case)
 
 
+class PreviewGuardTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name) / "consumer"
+        self.plan = self.root / ".pkglift/plan.json"
+        self.plan.parent.mkdir(parents=True)
+        self.plan.write_bytes(b'{"entries": []}\n')
+        (self.root / "Podfile").write_text("original")
+        self.log = self.root.parent / "plan-preview.log"
+
+    @staticmethod
+    def report(case):
+        migrate, retain = case["migrate"], case["retain"]
+        return (
+            "Project notes:\n- [warning] Example\n\n"
+            "AUTO (1): proposed for migration\n"
+            f"- {migrate} (CocoaPods lockfile: {pilot.VERSIONS[migrate]})\n"
+            f"  Link product {migrate} to {case['target']}\n"
+            "REVIEW (0): not proposed for automatic migration\n"
+            "BLOCKED (1): not proposed for automatic migration\n"
+            f"- {retain} (CocoaPods lockfile: {pilot.VERSIONS[retain]})\n"
+            "  [configuration_denied] Example\n"
+            "UNKNOWN (0): not proposed for automatic migration\n"
+        )
+
+    def check(self, case, report, mutate=None):
+        common = ["--path", self.root, "--project", case["target"] + ".xcodeproj", "--no-color"]
+
+        def run(label, command):
+            self.assertEqual(command, ["pkglift", "plan", *common, "--preview"])
+            if mutate:
+                mutate()
+            self.log.write_text(report)
+            return self.log
+
+        pilot.check_preview(run, "pkglift", common, self.root, case, pilot.shared.tree_state(self.root))
+
+    def test_preview_checks_each_reviewed_migration_and_retained_pod(self):
+        for name, case in pilot.CASES.items():
+            with self.subTest(case=name):
+                self.check(case, self.report(case))
+
+    def test_preview_rejects_misclassified_duplicate_or_missing_dependencies(self):
+        case = pilot.CASES["PartialSwift"]
+        report = self.report(case)
+        for label, changed in {
+            "inverted": self.report(pilot.CASES["PartialMixed"]),
+            "missing": report.replace("- SDWebImage", "  SDWebImage"),
+            "extra": report.replace("REVIEW (0)", "- UnexpectedPod (CocoaPods lockfile: 1.0)\nREVIEW (0)"),
+            "duplicate": report + "\nAUTO (1): proposed for migration\n",
+            "wrong count": report.replace("AUTO (1)", "AUTO (2)"),
+        }.items():
+            with self.subTest(label=label), self.assertRaisesRegex(RuntimeError, "preview"):
+                self.check(case, changed)
+
+    def test_preview_rejects_plan_and_consumer_changes(self):
+        case = pilot.CASES["PartialSwift"]
+        for name in (".pkglift/plan.json", ".pkglift/backup/marker", "Podfile"):
+            def mutate():
+                path = self.root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"changed")
+            with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, "preview mutated consumer"):
+                self.check(case, self.report(case), mutate)
+
+    def test_preview_rejects_replacing_the_plan_with_identical_bytes(self):
+        case = pilot.CASES["PartialSwift"]
+        copy_path = self.root.parent / "replacement"
+        shutil.copyfile(self.plan, copy_path)
+        with self.assertRaisesRegex(RuntimeError, "preview rewrote the saved plan"):
+            self.check(case, self.report(case), lambda: copy_path.replace(self.plan))
+
+    def test_edit_check_rejects_wrong_links_exclusions_and_consumer_writes(self):
+        case = pilot.CASES["PartialMixed"]
+        good = ("Static edit check passed. No files were written.\n"
+                "- SDWebImage → PkgLiftMixedFixture (SDWebImage)\n- KeychainAccess [BLOCKED]\n")
+
+        def check(report, mutate=None):
+            def run(label, command):
+                self.assertEqual(command, ["pkglift", "migrate", "--no-color", "--check-edits"])
+                if mutate:
+                    mutate()
+                self.log.write_text(report)
+                return self.log
+
+            pilot.check_edits(run, "pkglift", ["--no-color"], self.root, case, pilot.shared.tree_state(self.root))
+
+        check(good)
+        for report in (good.replace("PkgLiftMixedFixture", "WrongTarget"),
+                       good.replace("[BLOCKED]", "[AUTO]"), good + "- Unexpected [BLOCKED]\n",
+                       good + "- SDWebImage → WrongTarget (SDWebImage)\n",
+                       good.replace("Static edit check passed.", "No success.")):
+            with self.subTest(report=report), self.assertRaisesRegex(RuntimeError, "Static edit check"):
+                check(report)
+        replacement = self.root.parent / "replacement"
+        shutil.copyfile(self.plan, replacement)
+        with self.assertRaisesRegex(RuntimeError, "rewrote the saved plan"):
+            check(good, lambda: replacement.replace(self.plan))
+        with self.assertRaisesRegex(RuntimeError, "mutated consumer"):
+            check(good, lambda: (self.root / "Podfile").write_text("changed"))
+
+
+class StagedCandidateTests(unittest.TestCase):
+    def test_requires_exact_staged_identity_attempt_and_both_observations(self):
+        binary = Path(sys.executable).resolve()
+        sha = pilot.shared.digest(binary)
+        summary = {"case": "PartialMixed", "sourceCommit": "a" * 40, "binarySHA256": sha,
+                   "planPreviewUnchanged": True, "staticEditCheckUnchanged": True}
+        env = {"PKGLIFT_RELEASE_ACCEPTANCE_BIN": str(binary), "PKGLIFT_BINARY_SHA256": sha,
+               "PKGLIFT_RELEASE_ACCEPTANCE_ROOT": str(binary.parent),
+               "PKGLIFT_ARTIFACT_SOURCE_SHA": "a" * 40, "GITHUB_SHA": "a" * 40,
+               "PKGLIFT_ARTIFACT_RUN_ID": "123", "GITHUB_RUN_ID": "123",
+               "PKGLIFT_ARTIFACT_RUN_ATTEMPT": "2", "GITHUB_RUN_ATTEMPT": "2"}
+        pilot.check_staged_candidate(binary, summary, env, require_reports=True)
+        for key in ("case", "sourceCommit", "binarySHA256", "planPreviewUnchanged", "staticEditCheckUnchanged"):
+            with self.subTest(field=key), self.assertRaises(RuntimeError):
+                pilot.check_staged_candidate(binary, {**summary, key: 1}, env, require_reports=True)
+        for key in ("PKGLIFT_RELEASE_ACCEPTANCE_BIN", "PKGLIFT_BINARY_SHA256",
+                    "PKGLIFT_ARTIFACT_SOURCE_SHA", "GITHUB_RUN_ATTEMPT", "GITHUB_RUN_ID"):
+            with self.subTest(field=key), self.assertRaises(RuntimeError):
+                pilot.check_staged_candidate(binary, summary, {**env, key: "999"}, require_reports=False)
+        incomplete = {key: value for key, value in summary.items() if not key.endswith("Unchanged")}
+        pilot.check_staged_candidate(binary, incomplete, env, require_reports=False)
+        with self.assertRaisesRegex(RuntimeError, "both read-only checks"):
+            pilot.check_staged_candidate(binary, incomplete, env, require_reports=True)
+
+
 class LockGuardsTests(unittest.TestCase):
     @staticmethod
     def lock(*roots):

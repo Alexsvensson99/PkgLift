@@ -8,6 +8,9 @@ final class CLIExitContractTests: XCTestCase {
             ["analyze", "--json", "--portable-json"],
             ["analyze", "--fail-on", "invalid-policy"],
             ["podspec", "inspect"],
+            ["migrate", "--check-edits", "--apply"],
+            ["migrate", "--check-edits", "--allow-dirty"],
+            ["migrate", "--check-edits", "--json"],
         ] {
             XCTAssertThrowsError(try PkgLift.parseAsRoot(arguments)) { error in
                 XCTAssertEqual(PkgLift.exitCode(for: error).rawValue, 64, "\(arguments)")

@@ -60,6 +60,73 @@ def check_plan(analysis, plan, case):
             'Explicit retention policy evidence missing')
 
 
+def read_only_report(run, label, command, migration, before, operation):
+    saved = migration / '.pkglift/plan.json'
+    require(saved.is_file() and not saved.is_symlink(), 'Missing regular saved plan before ' + operation)
+    original = saved.stat()
+    report = run(label, command).read_text()
+    # Tree hashes catch content changes, but a rewrite can preserve every byte.
+    require(before == shared.tree_state(migration), operation + ' mutated consumer')
+    current = saved.stat()
+    require(os.path.samestat(original, current) and original.st_ctime_ns == current.st_ctime_ns,
+            operation + ' rewrote the saved plan')
+    return report
+
+
+def check_preview(run, binary, common, migration, case, before):
+    preview = read_only_report(run, 'plan-preview', [binary, 'plan', *common, '--preview'],
+                               migration, before, 'Plan preview')
+    # Match PlanPreview.render's group counts and top-level dependency rows,
+    # independent of explanatory text, project notes and indented actions.
+    expected = {'AUTO': [case['migrate']], 'BLOCKED': [case['retain']], 'REVIEW': [], 'UNKNOWN': []}
+    groups = {}
+    group = None
+    for line in preview.splitlines():
+        heading = re.match(r'^([A-Z]+)\s+\((\d+)\):', line)
+        if heading:
+            group, count = heading.groups()
+            require(group in expected and group not in groups and int(count) == len(expected[group]),
+                    'Unexpected plan preview group or count')
+            groups[group] = []
+        elif group is not None and line.startswith('- '):
+            groups[group].append(line[2:].partition(' (')[0])
+    require(groups == expected, 'Plan preview changed the reviewed dependency classifications')
+
+
+def check_edits(run, binary, common, migration, case, before):
+    report = read_only_report(run, 'check-edits', [binary, 'migrate', *common, '--check-edits'],
+                              migration, before, 'Static edit check')
+    lines = report.splitlines()
+    require('Static edit check passed. No files were written.' in lines,
+            'Static edit check did not report success')
+    link = f"- {case['migrate']} → {case['target']} ({case['migrate']})"
+    require([line for line in lines if line.startswith('- ') and ' → ' in line] == [link],
+            'Static edit check did not report the expected package-to-target link')
+    require([line for line in lines if line.startswith('- ') and line.endswith(']')]
+            == [f"- {case['retain']} [BLOCKED]"], 'Static edit check changed retained dependencies')
+
+
+def check_staged_candidate(binary, summary, environment, *, require_reports):
+    # Only the release job stages this path. Source CI and local pilots do not
+    # attest a signed distribution, even when they exercise both read-only modes.
+    if not any(key in environment for key in ('PKGLIFT_RELEASE_ACCEPTANCE_BIN', 'PKGLIFT_RELEASE_ACCEPTANCE_ROOT')):
+        return
+    staged = Path(environment.get('PKGLIFT_RELEASE_ACCEPTANCE_BIN', ''))
+    require(staged.is_file() and not staged.is_symlink() and staged.resolve() == binary
+            and shared.digest(binary) == summary['binarySHA256'] == environment.get('PKGLIFT_BINARY_SHA256'),
+            'Staged partial migration executable changed')
+    require(summary['sourceCommit'] == environment.get('PKGLIFT_ARTIFACT_SOURCE_SHA')
+            == environment.get('GITHUB_SHA'), 'Staged partial migration source changed')
+    require(summary['case'] == 'PartialMixed', 'Unexpected signed partial migration case')
+    for key in ('RUN_ID', 'RUN_ATTEMPT'):
+        value = environment.get('PKGLIFT_ARTIFACT_' + key, '')
+        require(value.isdigit() and value == environment.get('GITHUB_' + key),
+                'Signed partial migration run or attempt changed')
+    if require_reports:
+        require(summary.get('planPreviewUnchanged') is True and summary.get('staticEditCheckUnchanged') is True,
+                'Signed PartialMixed requires both read-only checks')
+
+
 def check_lock(text, names):
     # Include SDWebImage's Core subspec but reject any other root dependency.
     pods = text.split('PODS:\n', 1)[1].split('\nDEPENDENCIES:', 1)[0]
@@ -168,6 +235,8 @@ def main():
     parser.add_argument('--case', choices=CASES, required=True)
     parser.add_argument('--output', type=Path, required=True, help='New, task-owned output directory')
     parser.add_argument('--pkglift', type=Path, required=True)
+    parser.add_argument('--check-edits', action='store_true',
+                        help='Also preview the plan and check in-memory edits before applying to the disposable consumer')
     parser.add_argument('--jobs', type=int, choices=range(1, 5), default=2)
     args = parser.parse_args()
     case = CASES[args.case]
@@ -210,6 +279,7 @@ def main():
                 and all(c['status'] == 'passed' for c in environment['commands'].values()), 'Incomplete environment probes')
         summary['sourceCommit'] = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
         summary['workingTreeHasChanges'] = bool(subprocess.check_output(['git', '-C', str(ROOT), 'status', '--porcelain']))
+        check_staged_candidate(binary, summary, os.environ, require_reports=False)
         for label, command in [('xcode', ['xcodebuild', '-version']), ('swift', ['swift', '--version']),
                                ('os', ['sw_vers']), ('arch', ['uname', '-m']), ('pods', ['pod', '--version']),
                                ('version', [binary, 'version'])]:
@@ -243,8 +313,13 @@ def main():
         shutil.copyfile(migration / '.pkglift/plan.json', reports / 'plan.json')
         check_plan(analysis, json.loads((reports / 'plan.json').read_text()), case)
         before = shared.tree_state(migration)
-        run('dry-run', [binary, 'migrate', *common])
-        require(before == shared.tree_state(migration), 'Dry run mutated consumer')
+        read_only_report(run, 'dry-run', [binary, 'migrate', *common], migration, before, 'Dry run')
+        if args.check_edits:
+            check_preview(run, binary, common, migration, case, before)
+            summary['planPreviewUnchanged'] = True
+            check_edits(run, binary, common, migration, case, before)
+            summary['staticEditCheckUnchanged'] = True
+        check_staged_candidate(binary, summary, os.environ, require_reports=True)
         run('apply', [binary, 'migrate', *common, '--apply'])
         shared.verify_migrated_podfile(podfile, (migration / 'Podfile').read_bytes(), case['migrate'], VERSIONS[case['migrate']])
         run('refresh-pods', ['pod', 'install', '--clean-install'], migration)
@@ -271,6 +346,7 @@ def main():
         require(protected == shared.tree_state(migration / 'App'), 'Source or resources changed')
         require(config == (migration / '.pkglift.yml').read_bytes(), 'Retention policy changed')
         require(original == shared.tree_state(fixture), 'Original fixture changed')
+        check_staged_candidate(binary, summary, os.environ, require_reports=True)
         summary.update(status='passed', baselineBuild='passed', migratedBuild='passed',
                        exactAutoSet=True, dryRunUnchanged=True, retainedPodsManifest=True,
                        swiftPMLinkedExactlyOnce=True, consumerBytesUnchanged=True,

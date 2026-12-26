@@ -186,6 +186,18 @@ class SharedCIWorkflowTests(unittest.TestCase):
             step['run'] = step['run'].replace('--jobs 2', '--jobs 1')
         self.reject(alter_runner, 'exact bounded pilot command')
 
+    def test_edit_check_is_required_in_both_source_pilots(self):
+        for job, name, diagnostic in (
+            ('build_pilot_toolchain', 'Run Five-Minute Fixture', 'producer must run'),
+            ('partial_migrations', 'Verify Partial Migration', 'exact bounded pilot command'),
+        ):
+            with self.subTest(job=job):
+                def omit_check(workflow):
+                    step = next(s for s in workflow['jobs'][job]['steps'] if s.get('name') == name)
+                    self.assertIn(' --check-edits', step['run'])
+                    step['run'] = step['run'].replace(' --check-edits', '')
+                self.reject(omit_check, diagnostic)
+
     def test_partial_migration_gate_dependency_and_result_cannot_be_removed(self):
         self.reject(
             lambda w: w['jobs']['gate']['needs'].remove('partial_migrations'),

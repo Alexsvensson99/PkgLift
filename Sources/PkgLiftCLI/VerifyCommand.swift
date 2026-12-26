@@ -285,6 +285,9 @@ struct VerifyCommand: AsyncParsableCommand {
         for check in checks {
             let status = check.passed ? "✓" : "✕"
             print("\(status) \(check.name): \(check.description)")
+            if !check.passed, check.name.hasPrefix("product_"), let detail = check.detail {
+                print("  \(PlanPreview.singleLine(detail))")
+            }
         }
 
         if !final.issues.isEmpty {

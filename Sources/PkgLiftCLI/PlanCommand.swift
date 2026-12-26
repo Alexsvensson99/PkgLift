@@ -18,7 +18,13 @@ struct PlanCommand: AsyncParsableCommand {
     )
     var portableJSON: Bool = false
 
+    @Flag(help: "Explain the current plan in text without creating or replacing the saved plan.")
+    var preview: Bool = false
+
     mutating func validate() throws {
+        if preview && (common.json || portableJSON) {
+            throw ValidationError("--preview cannot be combined with --json or --portable-json.")
+        }
         if common.json && portableJSON {
             throw ValidationError("--json and --portable-json are mutually exclusive.")
         }
@@ -27,6 +33,11 @@ struct PlanCommand: AsyncParsableCommand {
     mutating func run() async throws {
         let context = try await CommandContext.load(from: common)
         let plan = context.buildMigrationPlan()
+
+        if preview {
+            print(PlanPreview.render(plan))
+            return
+        }
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

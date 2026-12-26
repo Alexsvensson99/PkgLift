@@ -62,7 +62,7 @@ jobs:
         run: |
           set -euo pipefail
           bin_directory="$(swift build --show-bin-path)"
-          bash Scripts/run-five-minute-fixture.sh --pkglift "$bin_directory/pkglift"
+          bash Scripts/run-five-minute-fixture.sh --pkglift "$bin_directory/pkglift" --check-edits
 
       - name: Build PkgLift Once
         shell: bash
@@ -492,7 +492,7 @@ jobs:
             "$RUNNER_TEMP/pkglift-pilot-runtime"
 
       - name: Verify Partial Migration
-        run: python3 Scripts/run-partial-migration-pilot.py --case "${{ matrix.case }}" --output "$RUNNER_TEMP/pkglift-partial-${{ matrix.case }}" --pkglift "$PKGLIFT_BIN" --jobs 2
+        run: python3 Scripts/run-partial-migration-pilot.py --case "${{ matrix.case }}" --output "$RUNNER_TEMP/pkglift-partial-${{ matrix.case }}" --pkglift "$PKGLIFT_BIN" --check-edits --jobs 2
 
       - name: Upload Partial Migration Evidence
         if: always()

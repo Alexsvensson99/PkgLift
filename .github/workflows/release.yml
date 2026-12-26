@@ -353,6 +353,7 @@ jobs:
           --case PartialMixed
           --output "$RUNNER_TEMP/pkglift-release-partial"
           --pkglift "$PKGLIFT_RELEASE_ACCEPTANCE_BIN"
+          --check-edits
           --jobs 2
 
       - name: Accept Signed Candidate Conservative Refusal
@@ -389,9 +390,10 @@ jobs:
           retention-days: 14
 
   runtime-macos14:
-    name: Signed candidate runtime (macOS 14)
+    name: Verify protected Sonoma runtime evidence
     needs: package
-    runs-on: macos-14
+    environment: sonoma-runtime
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       actions: read
@@ -407,22 +409,27 @@ jobs:
           name: pkglift-macos-arm64-${{ github.sha }}
           path: ${{ runner.temp }}/pkglift-release-runtime-input
 
-      - name: Accept Signed Candidate on Observed macOS 14 Host
+      - name: Verify protected review and exact signed bytes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ARCHIVE_SHA256: ${{ needs.package.outputs.archive_sha256 }}
+          BINARY_SHA256: ${{ needs.package.outputs.binary_sha256 }}
+          VERSION: ${{ needs.package.outputs.version }}
         run: >-
-          python3 Scripts/verify-candidate-runtime.py
+          python3 -I -B Scripts/sonoma-evidence.py verify
           --archive "$RUNNER_TEMP/pkglift-release-runtime-input/pkglift-macos-arm64.tar.gz"
-          --archive-sha256 "${{ needs.package.outputs.archive_sha256 }}"
-          --binary-sha256 "${{ needs.package.outputs.binary_sha256 }}"
-          --source-commit "${{ github.sha }}"
-          --version "${{ needs.package.outputs.version }}"
-          --required-macos-major 14
-          --fixture Fixtures/MixedLanguageSDWebImage
+          --archive-sha256 "$ARCHIVE_SHA256"
+          --binary-sha256 "$BINARY_SHA256"
+          --source-commit "$GITHUB_SHA"
+          --version "$VERSION"
+          --run-id "$GITHUB_RUN_ID"
+          --attempt "$GITHUB_RUN_ATTEMPT"
           --output-dir "$RUNNER_TEMP/pkglift-release-runtime-evidence"
 
       - name: Upload macOS 14 Runtime Evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pkglift-release-runtime-macos14-${{ github.sha }}
+          name: pkglift-release-runtime-macos14-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/pkglift-release-runtime-evidence
           if-no-files-found: error
           retention-days: 14
