@@ -52,7 +52,9 @@ rehearsed separately before relying on this change.
    structural report. Check both package hashes and compare the SHA-256 of
    the exact summary bytes with the `summary` field. Check the structural
    report against `structure` and confirm SDWebImage is linked to
-   PkgLiftMixedFixture. Never approve preliminary, historical, ad-hoc
+   PkgLiftMixedFixture. Require five passing checks covering project parsing,
+   the SDWebImage repository, target product linkage, CocoaPods integration
+   removal and removal of the migrated pod. Never approve preliminary, historical, ad-hoc
    or partially completed runs.
 4. The authorized owner may attest only after verifying this evidence.
    In the same run's [deployment review](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/review-deployments)
@@ -64,7 +66,8 @@ rehearsed separately before relying on this change.
 
 ## What passes
 
-The verifier checks the official workflow context, required reviewer rule,
+The verifier checks the official workflow context, the sole owner reviewer,
+disabled admin bypass, the single literal `main` branch policy,
 [review history](https://docs.github.com/en/rest/actions/workflow-runs#get-the-review-history-for-a-workflow-run)
 and successful package job for the exact attempt over HTTPS. It rehashes
 the same-run archive and executable without running them. The canonical
@@ -79,3 +82,22 @@ dispatch after a failed or ambiguous review. Never bypass the job. A live
 distribution without matching nonexpired evidence stops manifest selection.
 Keep the local structural report with the release records. The hosted evidence
 artifact is retained for 14 days. Production approval remains a separate step.
+
+## Rehearsal and handoff
+
+Run `python3 -m unittest discover -s Tests/ReleaseManifestTests` for the
+offline contract tests. The partial migration pilot also runs
+`pkglift plan --preview` with an existing plan before checking edits.
+It checks the proposed and retained dependencies, the project tree and
+whether the saved plan was rewritten. These checks use the source build.
+
+For a future signed run, keep the original package, review and job records.
+The manifest job downloads the selected evidence ZIP and requires exactly
+`summary.json` and `provenance.json`. It reconstructs the review from the
+selected run and attempt, source, version and package, and checks both
+IDs and the original 90-minute observation window. Reusing a successful
+run preserves its original timestamps. The clock never restarts on reuse.
+
+Offline tests cannot establish how GitHub delivers an actual review or
+qualify signed bytes on Sonoma. Keep both items open until the protected
+workflow, exact archive and consumer acceptance have been observed together.

@@ -80,12 +80,7 @@ def expected_summary(args, at, macos, build):
 
 
 def checked_structure(raw):
-    report = json.loads(raw)
-    product = "product_SDWebImage_PkgLiftMixedFixture"
-    checks = report["checks"]
-    require(report["passed"] is True and all(item["passed"] is True for item in checks)
-            and [item["name"] for item in checks].count(product) == 1,
-            "Missing verified SDWebImage product in PkgLiftMixedFixture")
+    runtime.validate_structure(json.loads(raw))
     return hashlib.sha256(raw).hexdigest()
 
 
@@ -177,6 +172,16 @@ def review_for_run(args):
             and len(rules) == 1 and len(rules[0]["reviewers"]) == 1
             and rules[0]["reviewers"][0]["type"] == "User"
             and owner(rules[0]["reviewers"][0]["reviewer"]), "Missing protected owner review rule")
+    policy = env.get("deployment_branch_policy")
+    require(env.get("can_admins_bypass") is False and isinstance(policy, dict)
+            and policy.get("protected_branches") is False and policy.get("custom_branch_policies") is True,
+            "Sonoma requires disabled admin bypass and explicit deployment branch rules")
+    listing = github(f"environments/{ENVIRONMENT}/deployment-branch-policies?per_page=100")
+    branches = listing.get("branch_policies")
+    require(type(listing.get("total_count")) is int and listing["total_count"] == 1
+            and isinstance(branches, list) and len(branches) == 1 and isinstance(branches[0], dict)
+            and branches[0].get("type") == "branch" and branches[0].get("name") == "main",
+            "Only the main branch may deploy to Sonoma")
     run = f"actions/runs/{args.run_id}"
     reviews = [r for r in github(run + "/approvals")
                if any(e["name"] == ENVIRONMENT for e in r["environments"])]
@@ -199,6 +204,21 @@ def review_for_run(args):
     return line, env["id"], package
 
 
+def provenance(review, environment_id, job_id, completed, verified):
+    """Use the same receipt contract during verification and later artifact reuse."""
+    require(all(type(value) is int and value > 0 for value in (environment_id, job_id)),
+            "Invalid environment or package job ID")
+    packaged = datetime.strptime(completed, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    end = datetime.fromisoformat(verified)
+    require(packaged.strftime("%Y-%m-%dT%H:%M:%SZ") == completed
+            and verified.endswith("+00:00") and end.isoformat() == verified
+            and packaged <= datetime.fromisoformat(review["at"]) <= end <= packaged + timedelta(minutes=90),
+            "Observation predates packaging, is in the future or is stale")
+    return {"workflow": WORKFLOW, "environment": ENVIRONMENT, "environmentID": environment_id,
+            "reviewerID": OWNER_ID, "review": review, "packageJobID": job_id,
+            "packagedAt": completed, "verifiedAt": verified}
+
+
 def verify(args):
     context(args)
     identity(args)
@@ -208,17 +228,10 @@ def verify(args):
     summary = expected_summary(args, received["at"], received["macos"], received["build"])
     require(line == comment(args, summary, received["structure"]),
             "Review does not bind the exact package and successful runtime")
-    packaged = datetime.strptime(package["completed_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    now = datetime.now(timezone.utc)
-    require(packaged <= datetime.fromisoformat(received["at"]) <= now <= packaged + timedelta(minutes=90),
-            "Observation predates packaging, is in the future or is stale")
+    receipt = provenance(received, env_id, package["id"], package["completed_at"], datetime.now(timezone.utc).isoformat())
     args.output_dir.mkdir(parents=True, exist_ok=False)
     (args.output_dir / "summary.json").write_bytes(encoded(summary))
-    (args.output_dir / "provenance.json").write_bytes(encoded({
-        "workflow": WORKFLOW, "environment": ENVIRONMENT, "environmentID": env_id,
-        "reviewerID": OWNER_ID, "review": received, "packageJobID": package["id"],
-        "packagedAt": package["completed_at"], "verifiedAt": now.isoformat(),
-    }))
+    (args.output_dir / "provenance.json").write_bytes(encoded(receipt))
     print("Verified the owner's protected Sonoma review and both package hashes.")
 
 

@@ -64,7 +64,11 @@ class SonomaTests(unittest.TestCase):
                     "head_sha": SHA, "status": "completed",
                     "conclusion": "success", "completed_at": self.stamp(-30)}
         self.api = {
-            "environments/sonoma-runtime": {"id": 17, "name": "sonoma-runtime", "protection_rules": [self.rule]},
+            "environments/sonoma-runtime": {
+                "id": 17, "name": "sonoma-runtime", "protection_rules": [self.rule], "can_admins_bypass": False,
+                "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}},
+            "environments/sonoma-runtime/deployment-branch-policies?per_page=100": {
+                "total_count": 1, "branch_policies": [{"id": 31, "name": "main", "type": "branch"}]},
             "actions/runs/123/approvals": [self.review],
             "actions/runs/123/attempts/2/jobs?per_page=100": {"total_count": 1, "jobs": [self.job]}}
 
@@ -100,13 +104,39 @@ class SonomaTests(unittest.TestCase):
                 self.refuse()
 
     def test_exact_product_and_structural_report_are_required(self):
-        product = {"name": "product_SDWebImage_PkgLiftMixedFixture", "passed": True}
-        raw = gate.encoded({"passed": True, "checks": [product]})
+        checks = [{"name": name, "passed": True} for name in (
+            "project_parses", "package_https://github.com/SDWebImage/SDWebImage",
+            "product_SDWebImage_PkgLiftMixedFixture", "cocoapods_removed", "pod_removed_SDWebImage")]
+        raw = gate.encoded({"passed": True, "checks": checks})
         self.assertEqual(gate.checked_structure(raw), hashlib.sha256(raw).hexdigest())
-        for checks in ([], [product, product], [dict(product, passed=False)],
-                       [dict(product, name="product_SDWebImage_WrongTarget")]):
-            with self.subTest(checks=checks), self.assertRaises(gate.Error):
-                gate.checked_structure(gate.encoded({"passed": True, "checks": checks}))
+        for invalid in ([], [checks[2]], checks[:-1], checks + [checks[2]], checks[:-1] + [checks[0]],
+                        checks[:-1] + [dict(checks[-1], passed=False)], [dict(checks[0], passed=1)] + checks[1:],
+                        checks[:2] + [dict(checks[2], name="product_SDWebImage_WrongTarget")] + checks[3:],
+                        checks[:1] + [dict(checks[1], name="package_https://github.com/other/SDWebImage")] + checks[2:]):
+            with self.subTest(checks=invalid), self.assertRaises(gate.Error):
+                gate.checked_structure(gate.encoded({"passed": True, "checks": invalid}))
+        with self.assertRaises(gate.Error):
+            gate.checked_structure(gate.encoded({"passed": False, "checks": checks}))
+
+    def test_sonoma_environment_requires_disabled_admin_bypass_and_custom_branch_rules(self):
+        env = self.api["environments/sonoma-runtime"]
+        for changes in ({"can_admins_bypass": True}, {"can_admins_bypass": 0},
+                        {"deployment_branch_policy": None},
+                        {"deployment_branch_policy": {"protected_branches": True, "custom_branch_policies": True}},
+                        {"deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": False}}):
+            with self.subTest(changes=changes), patch.dict(env, changes):
+                self.refuse()
+        del env["can_admins_bypass"]
+        self.refuse()
+
+    def test_only_the_literal_main_branch_can_deploy_to_sonoma(self):
+        listing = self.api["environments/sonoma-runtime/deployment-branch-policies?per_page=100"]
+        main = listing["branch_policies"][0]
+        for count, rules in ((0, []), (2, [main]), (True, [main]), (1, [main, main]),
+                             (2, [main, dict(main, name="other")]), (1, [dict(main, name="main*")]),
+                             (1, [dict(main, type="tag")]), (1, [{"name": "main"}])):
+            with self.subTest(count=count, rules=rules), patch.dict(listing, total_count=count, branch_policies=rules):
+                self.refuse()
 
     def test_forged_local_result_cannot_be_encoded(self):
         for patch_values in ({"status": "failed"}, {"commands": {}}, {"signaturePassed": False},

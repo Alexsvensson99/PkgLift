@@ -35,8 +35,10 @@ class Fake:
         return self.states.get(identifier, run(identifier))
 
     def artifacts(self, identifier):
-        return [dict(name=f'pkglift-macos-arm64-{SHA}', expired=self.expired and identifier == 1, size_in_bytes=20),
-                dict(name=f'pkglift-release-runtime-macos14-{SHA}-attempt-1', expired=False, size_in_bytes=10)]
+        return [dict(name=f'pkglift-macos-arm64-{SHA}', expired=self.expired and identifier == 1, size_in_bytes=20,
+                     id=111, digest='sha256:' + '1' * 64),
+                dict(name=f'pkglift-release-runtime-macos14-{SHA}-attempt-1', expired=False, size_in_bytes=10,
+                     id=222, digest='sha256:' + '2' * 64)]
 
     def main_sha(self):
         return self.main
@@ -48,7 +50,7 @@ class Fake:
         self.now += delay
 
     def execute(self):
-        return ensure(self, SHA, REPO, clock=lambda: self.now, sleep=self.sleep, timeout=60)
+        return ensure(self, SHA, REPO, clock=lambda: self.now, sleep=self.sleep, timeout=60).run_id
 
 
 class DistributionTests(unittest.TestCase):
@@ -62,6 +64,48 @@ class DistributionTests(unittest.TestCase):
                 with self.assertRaisesRegex(Error, "Sonoma"):
                     api.execute()
                 self.assertEqual(api.posts, 0)
+
+    def test_binds_both_zip_ids_and_digests_to_the_selected_attempt(self):
+        api = Fake([[run()]])
+        result = ensure(api, SHA, REPO)
+        self.assertEqual(result._asdict(), {
+            "run_id": 1, "attempt": 1, "package_id": 111, "package_sha256": "1" * 64,
+            "evidence_id": 222, "evidence_sha256": "2" * 64})
+        self.assertEqual(api.posts, 0)
+
+    def test_refuses_incomplete_artifact_listing(self):
+        api = MODULE["GitHub"](REPO, "unused")
+        for count in (-1, 0, True, 2, 101):
+            with self.subTest(count=count), self.assertRaises(Error):
+                api.request = lambda _: {"total_count": count, "artifacts": [{}]}
+                api.artifacts(1)
+
+    def test_artifacts_must_stay_identical_during_selection(self):
+        for index in (0, 1):
+            for update in ({"id": 333}, {"digest": "sha256:" + "a" * 64}):
+                api = Fake([[run()]])
+                first = api.artifacts(1)
+                second = api.artifacts(1)
+                second[index].update(update)
+                results = iter([first, second])
+                api.artifacts = lambda _: next(results)
+                with self.subTest(index=index, update=update), self.assertRaisesRegex(Error, "changed"):
+                    api.execute()
+                self.assertEqual(api.posts, 0)
+
+    def test_malformed_artifacts_fail_before_dispatch(self):
+        package, receipt = Fake([]).artifacts(1)
+        for items in ([package, dict(package, expired=True), receipt],
+                      [package, dict(package, size_in_bytes=0), receipt],
+                      [dict(package, size_in_bytes=True), receipt],
+                      [package, dict(receipt, size_in_bytes=True)],
+                      [dict(package, id=False), receipt], [package, dict(receipt, id=111)],
+                      [package, dict(receipt, digest=None)], [dict(package, digest="bad"), receipt]):
+            api = Fake([[run()]])
+            api.artifacts = lambda _: items
+            with self.subTest(items=items), self.assertRaises(Error):
+                api.execute()
+            self.assertEqual(api.posts, 0)
 
     def test_reuses_success_without_dispatch(self):
         api = Fake([[run()]])

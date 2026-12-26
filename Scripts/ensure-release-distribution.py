@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import time
+from typing import NamedTuple
 import urllib.request
 
 ACTIVE = {"queued", "waiting", "in_progress", "requested", "pending"}
@@ -45,8 +46,10 @@ class GitHub:
 
     def artifacts(self, run_id):
         document = self.request(f"/actions/runs/{run_id}/artifacts?per_page=100")
-        if document["total_count"] > 100:
-            raise DistributionError("Artifact listing exceeds bounded search")
+        if (type(document["total_count"]) is not int or not isinstance(document["artifacts"], list)
+                or not 0 <= document["total_count"] <= 100
+                or document["total_count"] != len(document["artifacts"])):
+            raise DistributionError("Incomplete or oversized artifact listing")
         return document["artifacts"]
 
     def main_sha(self):
@@ -65,21 +68,37 @@ def matches(run, sha, repository):
             and type(run.get("run_attempt")) is int and run["run_attempt"] > 0)
 
 
-def has_artifact(api, run, sha):
+class Selection(NamedTuple):
+    run_id: int
+    attempt: int
+    package_id: int
+    package_sha256: str
+    evidence_id: int
+    evidence_sha256: str
+
+
+def select_artifacts(api, run, sha):
     artifacts = api.artifacts(run["id"])
-    matches = [a for a in artifacts
-               if a.get("name") == f"pkglift-macos-arm64-{sha}"
-               and a.get("expired") is False and a.get("size_in_bytes", 0) > 0]
-    if len(matches) > 1:
+    packages = [a for a in artifacts if a["name"] == f"pkglift-macos-arm64-{sha}"]
+    if len(packages) > 1:
         raise DistributionError("Ambiguous distribution artifacts")
-    if not matches:
-        return False
+    if not packages or packages[0].get("expired") is True:
+        return None
     expected = f"pkglift-release-runtime-macos14-{sha}-attempt-{run['run_attempt']}"
-    receipts = [a for a in artifacts if a.get("name") == expected]
-    if (len(receipts) != 1 or receipts[0].get("expired") is not False
-            or receipts[0].get("size_in_bytes", 0) <= 0):
-        raise DistributionError("Missing or ambiguous live Sonoma evidence for selected attempt")
-    return True
+    receipts = [a for a in artifacts if a["name"] == expected]
+    if len(receipts) != 1:
+        raise DistributionError("Missing or ambiguous Sonoma evidence for selected attempt")
+    package, receipt = packages[0], receipts[0]
+    for artifact, label in ((package, "distribution"), (receipt, "Sonoma evidence")):
+        if (artifact.get("expired") is not False
+                or type(artifact.get("id")) is not int or artifact["id"] <= 0
+                or type(artifact.get("size_in_bytes")) is not int or artifact["size_in_bytes"] <= 0
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", artifact.get("digest") or "")):
+            raise DistributionError(f"Invalid or expired {label} artifact")
+    if package["id"] == receipt["id"]:
+        raise DistributionError("Distribution and Sonoma evidence must be distinct")
+    return Selection(run["id"], run["run_attempt"], package["id"], package["digest"][7:],
+                     receipt["id"], receipt["digest"][7:])
 
 
 def ensure_distribution(api, sha, repository, *, clock=time.monotonic,
@@ -90,6 +109,7 @@ def ensure_distribution(api, sha, repository, *, clock=time.monotonic,
     candidates = sorted((r for r in runs if matches(r, sha, repository)),
                         key=lambda r: r["id"], reverse=True)
     selected = None
+    original = None
     # An in-flight validation takes precedence over a historic success.
     active = [r for r in candidates if r.get("status") in ACTIVE]
     if active:
@@ -97,7 +117,8 @@ def ensure_distribution(api, sha, repository, *, clock=time.monotonic,
     else:
         for run in candidates:
             if run.get("status") == "completed" and run.get("conclusion") == "success":
-                if has_artifact(api, run, sha):
+                original = select_artifacts(api, run, sha)
+                if original is not None:
                     selected = run
                     break
     if selected is None:
@@ -126,9 +147,12 @@ def ensure_distribution(api, sha, repository, *, clock=time.monotonic,
             if run.get("status") == "completed":
                 if run.get("conclusion") != "success":
                     raise DistributionError("Selected distribution did not succeed")
-                if not has_artifact(api, run, sha):
+                result = select_artifacts(api, run, sha)
+                if result is None:
                     raise DistributionError("Successful distribution has no live expected artifact")
-                return run["id"]
+                if original is not None and original != result:
+                    raise DistributionError("Selected artifacts changed")
+                return result
             if run.get("status") not in ACTIVE:
                 raise DistributionError("Unknown distribution status")
         sleep(15)
@@ -142,10 +166,12 @@ def main():
         raise DistributionError("Invalid repository")
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise DistributionError("Invalid commit")
-    run_id = ensure_distribution(GitHub(repository, os.environ["GITHUB_TOKEN"]), sha, repository)
-    url = f"https://github.com/{repository}/actions/runs/{run_id}"
+    result = ensure_distribution(GitHub(repository, os.environ["GITHUB_TOKEN"]), sha, repository)
+    url = f"https://github.com/{repository}/actions/runs/{result.run_id}"
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
-        output.write(f"run_id={run_id}\nrun_url={url}\n")
+        for key, value in result._asdict().items():
+            output.write(f"{key}={value}\n")
+        output.write(f"run_url={url}\n")
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
         summary.write(f"\n### Signed distribution validation\n\n- Workflow run: {url}\n- Conclusion: `success`\n")
 

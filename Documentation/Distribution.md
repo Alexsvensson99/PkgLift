@@ -143,10 +143,23 @@ artifacts to a public GitHub Release receives `contents: write` permission.
   attempt remain fixed. API errors, ambiguous new runs, changed identity and
   selected-run failures stop validation rather than trigger another dispatch.
   History discovery is bounded to 1,000 runs and fails if that bound is reached.
-  Artifact contents and checksums are still checked downstream, and all
-  protected approval environments remain in force. Concurrent manual dispatches
-  are not an atomic transaction with this lookup; multiple visible new matches
-  are refused. An uncertain dispatch response is never automatically retried.
+  Concurrent manual dispatches can race this lookup. Multiple visible new
+  matches stop validation. An uncertain dispatch response is never retried.
+- Before production approval, the manifest job selects the package and the
+  attempt-specific Sonoma evidence by their distinct Actions artifact IDs.
+  It checks both ZIP digests, exact file lists, the canonical checksum line,
+  archive and binary hashes, and the complete protected review receipt.
+  It stages only the tarball and checksum file. After approval, the publish
+  job compares both files with the previously verified archive size and
+  SHA-256 before creating the tag. Replacing both files together must fail.
+- After publication, the workflow checks the public lightweight tag, commit,
+  release ID, tag name and prerelease status. It requires exactly two uploaded
+  assets with distinct IDs, expected names, sizes, URLs and SHA-256 digests.
+  It downloads both consumer URLs without credentials, hashes the bytes and
+  repeats the identity checks. The job summary records the verified IDs and
+  hashes. A failure here can leave a public release in place. Stop downstream
+  distribution, preserve the logs and investigate before taking any recovery
+  action. The verifier never deletes or replaces public assets.
 - A manual `workflow_dispatch` run from `main` signs and notarizes the package,
   then verifies the freshly extracted, quarantine-marked CLI against the
   recorded archive and executable hashes. A dependent consumer-acceptance job
@@ -165,9 +178,9 @@ artifacts to a public GitHub Release receives `contents: write` permission.
 - Direct tag pushes never start a distribution or publication workflow. The
   reviewed release-manifest workflow is the only path that creates a public tag
   and GitHub Release.
-- A final tag must match the CLI version exactly (for example, CLI `1.0.0`
-  requires tag `v1.0.0`); prerelease tags may append a suffix such as
-  `v1.0.0-rc.1`.
+- The signed Sonoma path requires a stable CLI version, for example
+  `1.1.0` with tag `v1.1.0`. The manifest parser accepts prerelease syntax,
+  but a prerelease cannot satisfy this runtime gate.
 - The notarization ZIP is a temporary submission format. Public releases contain
   only `pkglift-macos-arm64.tar.gz` and its `.sha256` file.
 

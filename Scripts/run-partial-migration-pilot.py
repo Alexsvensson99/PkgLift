@@ -60,6 +60,34 @@ def check_plan(analysis, plan, case):
             'Explicit retention policy evidence missing')
 
 
+def check_preview(run, binary, common, migration, case, before):
+    saved = migration / '.pkglift/plan.json'
+    require(saved.is_file() and not saved.is_symlink(), 'Missing regular saved plan before preview')
+    original = saved.stat()
+    preview = run('plan-preview', [binary, 'plan', *common, '--preview']).read_text()
+    # tree_state includes the plan bytes. Also reject a rewrite with identical content.
+    require(before == shared.tree_state(migration), 'Plan preview mutated consumer')
+    current = saved.stat()
+    require(os.path.samestat(original, current) and original.st_ctime_ns == current.st_ctime_ns,
+            'Plan preview rewrote the saved plan')
+
+    # Match PlanPreview.render's group counts and top-level dependency rows,
+    # independent of explanatory text, project notes and indented actions.
+    expected = {'AUTO': [case['migrate']], 'BLOCKED': [case['retain']], 'REVIEW': [], 'UNKNOWN': []}
+    groups = {}
+    group = None
+    for line in preview.splitlines():
+        heading = re.match(r'^([A-Z]+)\s+\((\d+)\):', line)
+        if heading:
+            group, count = heading.groups()
+            require(group in expected and group not in groups and int(count) == len(expected[group]),
+                    'Unexpected plan preview group or count')
+            groups[group] = []
+        elif group is not None and line.startswith('- '):
+            groups[group].append(line[2:].partition(' (')[0])
+    require(groups == expected, 'Plan preview changed the reviewed dependency classifications')
+
+
 def check_lock(text, names):
     # Include SDWebImage's Core subspec but reject any other root dependency.
     pods = text.split('PODS:\n', 1)[1].split('\nDEPENDENCIES:', 1)[0]
@@ -169,7 +197,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True, help='New, task-owned output directory')
     parser.add_argument('--pkglift', type=Path, required=True)
     parser.add_argument('--check-edits', action='store_true',
-                        help='Also check in-memory edits with an unreleased source build')
+                        help='Also preview the plan and check in-memory edits with an unreleased source build')
     parser.add_argument('--jobs', type=int, choices=range(1, 5), default=2)
     args = parser.parse_args()
     case = CASES[args.case]
@@ -248,6 +276,8 @@ def main():
         run('dry-run', [binary, 'migrate', *common])
         require(before == shared.tree_state(migration), 'Dry run mutated consumer')
         if args.check_edits:
+            check_preview(run, binary, common, migration, case, before)
+            summary['planPreviewUnchanged'] = True
             edit_check = run('check-edits', [binary, 'migrate', *common, '--check-edits']).read_text()
             require('Static edit check passed.' in edit_check, 'Static edit check did not report success')
             require(f"{case['migrate']} → {case['target']} ({case['migrate']})" in edit_check,

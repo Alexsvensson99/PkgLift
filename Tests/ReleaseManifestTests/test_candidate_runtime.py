@@ -16,10 +16,12 @@ runtime = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runtime)
 HOST = {"system": "Darwin", "macOSVersion": "14.8.9", "macOSBuild": "unknown", "cpu": "arm64",
         "requiredMacOSMajor": 14, "qualifiesRequiredHost": True}
+PACKAGE = {"repositoryURL": "https://github.com/SDWebImage/SDWebImage", "products": ["SDWebImage"]}
 ENTRY = {"podName": "SDWebImage", "classification": "AUTO", "targetName": "PkgLiftMixedFixture",
-         "packageCandidate": {"products": ["SDWebImage"]},
+         "packageCandidate": PACKAGE,
          "targetSourceProfile": {"completeness": "complete", "languages": ["swift", "objectiveC"]}}
-ANALYSIS = {"candidates": [{"pod": {"name": "SDWebImage", "isDirect": True}, "classification": "AUTO"}]}
+ANALYSIS = {"candidates": [{"pod": {"name": "SDWebImage", "isDirect": True}, "classification": "AUTO",
+                            "packageCandidate": PACKAGE}]}
 
 
 class CandidateRuntimeTests(unittest.TestCase):
@@ -39,6 +41,9 @@ class CandidateRuntimeTests(unittest.TestCase):
         self.calls = []
         self.corrupt_dry_run = False
         self.corrupt_apply = False
+        self.report = {"passed": True, "checks": [{"name": name, "passed": True} for name in (
+            "project_parses", "package_https://github.com/SDWebImage/SDWebImage",
+            "product_SDWebImage_PkgLiftMixedFixture", "cocoapods_removed", "pod_removed_SDWebImage")]}
 
     def write_archive(self, unsafe=False):
         with tarfile.open(self.archive, "w:gz") as archive:
@@ -84,7 +89,7 @@ class CandidateRuntimeTests(unittest.TestCase):
                 elif self.corrupt_dry_run:
                     (cwd / "Podfile").write_text("unexpected dry-run mutation")
             elif action == "verify":
-                stdout = '{"passed": true, "checks": []}'
+                stdout = json.dumps(self.report)
         return {"status": "passed", "exitCode": 0}, stdout
 
     def verify(self):
@@ -149,6 +154,20 @@ class CandidateRuntimeTests(unittest.TestCase):
     def test_extra_auto_entry_is_rejected(self):
         with self.assertRaisesRegex(runtime.VerificationError, "AUTO set"):
             runtime.validate_auto(ANALYSIS, {"entries": [ENTRY, dict(ENTRY, podName="Unexpected")]})
+
+    def test_analysis_and_saved_plan_must_each_identify_the_reviewed_package(self):
+        for item in (ANALYSIS["candidates"][0], ENTRY):
+            for package in (None, {"products": ["SDWebImage"]},
+                            dict(PACKAGE, repositoryURL="https://github.com/other/SDWebImage")):
+                with self.subTest(item=item, package=package), mock.patch.dict(item, packageCandidate=package):
+                    with self.assertRaisesRegex(runtime.VerificationError, "SDWebImage package"):
+                        runtime.validate_auto(ANALYSIS, {"entries": [ENTRY]})
+
+    def test_successful_exit_with_incomplete_structural_report_fails(self):
+        self.report["checks"] = []
+        with self.assertRaisesRegex(runtime.VerificationError, "structural"):
+            self.verify()
+        self.assertFalse((self.output / "structural-verification.json").exists())
 
     def test_other_host_cannot_be_accepted(self):
         with mock.patch.object(runtime, "host_record", return_value=dict(HOST, qualifiesRequiredHost=False)), \

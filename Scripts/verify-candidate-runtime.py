@@ -27,6 +27,7 @@ if _SPEC is None or _SPEC.loader is None:
 shared = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(shared)
 VerificationError = shared.VerificationError
+SDWEBIMAGE_REPOSITORY = "https://github.com/SDWebImage/SDWebImage"
 
 
 def require(condition, message):
@@ -69,11 +70,27 @@ def validate_auto(analysis, plan):
             and candidates[0].get("pod", {}).get("name") == entries[0].get("podName") == "SDWebImage",
             "Reviewed direct AUTO set must contain only SDWebImage.")
     entry = entries[0]
+    for item in (candidates[0], entry):
+        package = item.get("packageCandidate")
+        require(isinstance(package, dict) and package.get("repositoryURL") == SDWEBIMAGE_REPOSITORY
+                and package.get("products") == ["SDWebImage"],
+                "Analysis and plan must identify the reviewed SDWebImage package.")
     require(entry.get("targetName") == "PkgLiftMixedFixture"
-            and entry.get("packageCandidate", {}).get("products") == ["SDWebImage"]
             and entry.get("targetSourceProfile", {}).get("completeness") == "complete"
             and set(entry.get("targetSourceProfile", {}).get("languages", [])) == {"swift", "objectiveC"},
             "Reviewed mixed-language target or package product evidence changed.")
+
+
+def validate_structure(report):
+    """Require each reviewed mixed-language fixture check exactly once, in any order."""
+    expected = {"project_parses", "package_" + SDWEBIMAGE_REPOSITORY, "product_SDWebImage_PkgLiftMixedFixture",
+                "cocoapods_removed", "pod_removed_SDWebImage"}
+    checks = report.get("checks") if isinstance(report, dict) else None
+    require(isinstance(checks, list) and len(checks) == len(expected) and report.get("passed") is True
+            and all(isinstance(item, dict) and isinstance(item.get("name"), str)
+                    and item.get("passed") is True for item in checks)
+            and {item["name"] for item in checks} == expected,
+            "Expected all five successful SDWebImage structural checks for PkgLiftMixedFixture.")
 
 
 def verify(args, output):
@@ -174,6 +191,7 @@ def verify_fixture(source_fixture, binary, output, original, run, document):
         b"  pod 'SDWebImage', '5.18.1', :modular_headers => true\n", b"")
     require((fixture / "Podfile").read_bytes() == expected_podfile, "Apply changed unrelated Podfile content.")
     verification = document("structuralVerify", [binary, "verify", *common, "--json"], fixture)
+    validate_structure(verification)
     (output / "structural-verification.json").write_text(json.dumps(verification, indent=2) + "\n")
     require(shared.fixture_hashes(source_fixture) == original, "Repository-owned fixture changed.")
     return changed

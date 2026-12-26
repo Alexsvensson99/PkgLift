@@ -137,6 +137,80 @@ class PlanGuardsTests(unittest.TestCase):
             pilot.check_plan(self.analysis, self.plan, self.case)
 
 
+class PreviewGuardTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name) / "consumer"
+        self.plan = self.root / ".pkglift/plan.json"
+        self.plan.parent.mkdir(parents=True)
+        self.plan.write_bytes(b'{"entries": []}\n')
+        (self.root / "Podfile").write_text("original")
+        self.log = self.root.parent / "plan-preview.log"
+
+    @staticmethod
+    def report(case):
+        migrate, retain = case["migrate"], case["retain"]
+        return (
+            "Project notes:\n- [warning] Example\n\n"
+            "AUTO (1): proposed for migration\n"
+            f"- {migrate} (CocoaPods lockfile: {pilot.VERSIONS[migrate]})\n"
+            f"  Link product {migrate} to {case['target']}\n"
+            "REVIEW (0): not proposed for automatic migration\n"
+            "BLOCKED (1): not proposed for automatic migration\n"
+            f"- {retain} (CocoaPods lockfile: {pilot.VERSIONS[retain]})\n"
+            "  [configuration_denied] Example\n"
+            "UNKNOWN (0): not proposed for automatic migration\n"
+        )
+
+    def check(self, case, report, mutate=None):
+        common = ["--path", self.root, "--project", case["target"] + ".xcodeproj", "--no-color"]
+
+        def run(label, command):
+            self.assertEqual(command, ["pkglift", "plan", *common, "--preview"])
+            if mutate:
+                mutate()
+            self.log.write_text(report)
+            return self.log
+
+        pilot.check_preview(run, "pkglift", common, self.root, case, pilot.shared.tree_state(self.root))
+
+    def test_preview_checks_each_reviewed_migration_and_retained_pod(self):
+        for name, case in pilot.CASES.items():
+            with self.subTest(case=name):
+                self.check(case, self.report(case))
+
+    def test_preview_rejects_misclassified_duplicate_or_missing_dependencies(self):
+        case = pilot.CASES["PartialSwift"]
+        report = self.report(case)
+        for label, changed in {
+            "inverted": self.report(pilot.CASES["PartialMixed"]),
+            "missing": report.replace("- SDWebImage", "  SDWebImage"),
+            "extra": report.replace("REVIEW (0)", "- UnexpectedPod (CocoaPods lockfile: 1.0)\nREVIEW (0)"),
+            "duplicate": report + "\nAUTO (1): proposed for migration\n",
+            "wrong count": report.replace("AUTO (1)", "AUTO (2)"),
+        }.items():
+            with self.subTest(label=label), self.assertRaisesRegex(RuntimeError, "preview"):
+                self.check(case, changed)
+
+    def test_preview_rejects_plan_and_consumer_changes(self):
+        case = pilot.CASES["PartialSwift"]
+        for name in (".pkglift/plan.json", ".pkglift/backup/marker", "Podfile"):
+            def mutate():
+                path = self.root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"changed")
+            with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, "preview mutated consumer"):
+                self.check(case, self.report(case), mutate)
+
+    def test_preview_rejects_replacing_the_plan_with_identical_bytes(self):
+        case = pilot.CASES["PartialSwift"]
+        copy_path = self.root.parent / "replacement"
+        shutil.copyfile(self.plan, copy_path)
+        with self.assertRaisesRegex(RuntimeError, "preview rewrote the saved plan"):
+            self.check(case, self.report(case), lambda: copy_path.replace(self.plan))
+
+
 class LockGuardsTests(unittest.TestCase):
     @staticmethod
     def lock(*roots):
